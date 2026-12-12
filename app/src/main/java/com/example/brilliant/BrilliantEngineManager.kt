@@ -12,6 +12,8 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -881,16 +883,18 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
             if (am != null) {
                 am.mode = AudioManager.MODE_IN_COMMUNICATION
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    if (on) {
-                        val speaker = am.availableCommunicationDevices.firstOrNull {
-                            it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-                        }
-                        if (speaker != null) am.setCommunicationDevice(speaker)
-                        else am.isSpeakerphoneOn = true
-                    } else if (am.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                    val targetType = if (on) {
+                        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                    } else {
+                        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                    }
+                    val targetDev = am.availableCommunicationDevices.firstOrNull { it.type == targetType }
+                    if (targetDev != null) {
+                        am.setCommunicationDevice(targetDev)
+                    } else if (!on) {
                         am.clearCommunicationDevice()
                     } else {
-                        am.isSpeakerphoneOn = false
+                        am.isSpeakerphoneOn = true
                     }
                 } else {
                     am.isSpeakerphoneOn = on
@@ -977,20 +981,24 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                 am.mode = AudioManager.MODE_IN_COMMUNICATION
                 am.isMicrophoneMute = muted
                 val speakerOn = _activeCall.value?.isSpeakerOn ?: false
-                if (speakerOn) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        val spk = am.availableCommunicationDevices.firstOrNull {
-                            it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-                        }
-                        if (spk != null) am.setCommunicationDevice(spk)
-                        else am.isSpeakerphoneOn = true
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val targetType = if (speakerOn) {
+                        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
                     } else {
+                        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                    }
+                    val targetDev = am.availableCommunicationDevices.firstOrNull { it.type == targetType }
+                    if (targetDev != null) {
+                        am.setCommunicationDevice(targetDev)
+                    } else if (speakerOn) {
                         am.isSpeakerphoneOn = true
                     }
                 } else {
-                    am.isSpeakerphoneOn = false
+                    am.isSpeakerphoneOn = speakerOn
                 }
-                ProjectWrapper.setSpeakerphoneOn(speakerOn)
+                if (speakerOn) {
+                    ProjectWrapper.setSpeakerphoneOn(true)
+                }
             } catch (t: Throwable) {
                 log("AudioManager setup warning: ${t.message}")
             }
@@ -1003,6 +1011,8 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                 Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
             } catch (_: Throwable) {}
             var localRec: AudioRecord? = null
+            var aec: AcousticEchoCanceler? = null
+            var ns: NoiseSuppressor? = null
             micReadStatus = "OK"
             try {
                 val min = AudioRecord.getMinBufferSize(
@@ -1026,8 +1036,22 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                     updateAudioDiag("Mic init failed (${rec.state})")
                     return@Thread
                 }
+                try {
+                    if (AcousticEchoCanceler.isAvailable()) {
+                        aec = AcousticEchoCanceler.create(rec.audioSessionId)?.apply {
+                            enabled = true
+                        }
+                    }
+                } catch (_: Throwable) {}
+                try {
+                    if (NoiseSuppressor.isAvailable()) {
+                        ns = NoiseSuppressor.create(rec.audioSessionId)?.apply {
+                            enabled = true
+                        }
+                    }
+                } catch (_: Throwable) {}
                 rec.startRecording()
-                log("Recorder started rate=$rate min=$min buf=$bufSize")
+                log("Recorder started rate=$rate min=$min buf=$bufSize aec=${aec?.enabled} ns=${ns?.enabled}")
                 val buf = ByteArray(frame)
                 val silent = ByteArray(frame)
                 while (audioRunning) {
@@ -1047,6 +1071,8 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                 log("Recorder stopped: ${t.message}")
                 updateAudioDiag("Mic error: ${t.message}")
             } finally {
+                try { aec?.release() } catch (_: Throwable) {}
+                try { ns?.release() } catch (_: Throwable) {}
                 try { localRec?.stop(); localRec?.release() } catch (_: Throwable) {}
                 if (recorder === localRec) recorder = null
             }
@@ -1371,7 +1397,9 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
             SignalingEventType.status_event_audio,
             SignalingEventType.call_event_result_accept -> {
                 sawCallProgress = true
-                // Per AUDIO INFO: audio starts strictly after accept/connect
+                if (callConnected) {
+                    audioCtrlHandler.post { restartAudioIfNeeded() }
+                }
             }
             SignalingEventType.status_event_noaudio -> {
                 log("Warning: native engine reported status_event_noaudio")
