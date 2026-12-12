@@ -12,8 +12,8 @@ import android.media.RingtoneManager
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
 import com.example.MainActivity
-import com.example.R
 
 class BrilliantService : Service() {
 
@@ -24,6 +24,7 @@ class BrilliantService : Service() {
         const val NOTIF_INCOMING_ID = 1002
 
         const val ACTION_START_ONLINE = "com.example.brilliant.START_ONLINE"
+        const val ACTION_START_IN_CALL = "com.example.brilliant.START_IN_CALL"
         const val ACTION_SHOW_INCOMING = "com.example.brilliant.SHOW_INCOMING"
         const val ACTION_DISMISS_INCOMING = "com.example.brilliant.DISMISS_INCOMING"
         const val ACTION_ACCEPT_CALL = "com.example.brilliant.ACCEPT_CALL"
@@ -44,43 +45,70 @@ class BrilliantService : Service() {
         when (intent?.action) {
             ACTION_ACCEPT_CALL -> {
                 dismissIncomingNotification()
+                startOnlineForeground(inCall = true)
                 BrilliantEngineManager.get(this).acceptIncoming()
-                val launch = Intent(this, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    putExtra("open_incall", true)
-                }
-                startActivity(launch)
+                launchInCallActivity()
             }
             ACTION_DECLINE_CALL -> {
                 dismissIncomingNotification()
                 BrilliantEngineManager.get(this).declineIncoming()
+                startOnlineForeground(inCall = false)
             }
             ACTION_DISMISS_INCOMING -> {
                 dismissIncomingNotification()
+                if (!BrilliantEngineManager.get(this).callConnected) {
+                    startOnlineForeground(inCall = false)
+                }
             }
             ACTION_SHOW_INCOMING -> {
-                startOnlineForeground()
+                startOnlineForeground(inCall = false)
                 val callerName = intent.getStringExtra(EXTRA_CALLER_NAME).orEmpty()
                 val callerNumber = intent.getStringExtra(EXTRA_CALLER_NUMBER).orEmpty()
                 showIncomingCallNotification(callerName, callerNumber)
+                launchInCallActivity()
+            }
+            ACTION_START_IN_CALL -> {
+                startOnlineForeground(inCall = true)
             }
             else -> {
-                startOnlineForeground()
+                startOnlineForeground(inCall = false)
             }
         }
         return START_STICKY
     }
 
-    private fun startOnlineForeground() {
+    private fun launchInCallActivity() {
+        try {
+            val launch = Intent(this, MainActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                )
+                putExtra("open_incall", true)
+            }
+            startActivity(launch)
+        } catch (_: Throwable) {
+            // Background activity launch may be restricted; fullScreenIntent CallStyle notification handles display
+        }
+    }
+
+    private fun startOnlineForeground(inCall: Boolean) {
         val openIntent = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, MainActivity::class.java),
+            Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                if (inCall) putExtra("open_incall", true)
+            },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat.Builder(this, CHANNEL_STATUS)
-            .setContentTitle("Brilliant Out Ready")
-            .setContentText("Connected for incoming & outgoing VoIP calls")
+            .setContentTitle(if (inCall) "Brilliant Out Call Active" else "Brilliant Out Ready")
+            .setContentText(
+                if (inCall) "Active VoIP call in progress"
+                else "Connected for incoming & outgoing VoIP calls"
+            )
             .setSmallIcon(android.R.drawable.sym_call_outgoing)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -92,7 +120,7 @@ class BrilliantService : Service() {
                 this,
                 android.Manifest.permission.RECORD_AUDIO
             ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMic) {
+            val fgsType = if (inCall && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMic) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             } else {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
@@ -127,7 +155,11 @@ class BrilliantService : Service() {
             this,
             10,
             Intent(this, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                )
                 putExtra("open_incall", true)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -145,6 +177,11 @@ class BrilliantService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val callerPerson = Person.Builder()
+            .setName(displayTitle)
+            .setImportant(true)
+            .build()
+
         val notification = NotificationCompat.Builder(this, CHANNEL_INCOMING)
             .setSmallIcon(android.R.drawable.sym_call_incoming)
             .setContentTitle(displayTitle)
@@ -154,9 +191,15 @@ class BrilliantService : Service() {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setAutoCancel(false)
+            .setContentIntent(fullScreenIntent)
             .setFullScreenIntent(fullScreenIntent, true)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Decline", declineIntent)
-            .addAction(android.R.drawable.ic_menu_call, "Answer", acceptIntent)
+            .setStyle(
+                NotificationCompat.CallStyle.forIncomingCall(
+                    callerPerson,
+                    declineIntent,
+                    acceptIntent
+                )
+            )
             .build().apply {
                 flags = flags or Notification.FLAG_INSISTENT
             }

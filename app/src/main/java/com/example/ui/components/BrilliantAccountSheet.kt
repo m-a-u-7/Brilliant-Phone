@@ -534,7 +534,10 @@ fun CallSettingsBottomSheet(
     hasCallLog: Boolean,
     hasPhone: Boolean,
     hasAudio: Boolean,
+    hasNotifications: Boolean,
+    canFullScreenIncoming: Boolean,
     onRequestDefaultDialer: () -> Unit,
+    onRequestFullScreenIncoming: () -> Unit,
     onRequestPermissions: () -> Unit,
     onOpenBrilliantConnect: () -> Unit,
     onDismiss: () -> Unit
@@ -548,6 +551,7 @@ fun CallSettingsBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 8.dp)
                 .padding(bottom = 24.dp),
@@ -592,6 +596,38 @@ fun CallSettingsBottomSheet(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
                 modifier = Modifier.fillMaxWidth()
             ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(14.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Full-Screen Incoming Calls", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = if (canFullScreenIncoming) {
+                                "Allowed — incoming VoIP calls can pop up over lock screen"
+                            } else {
+                                "Enable so incoming Brilliant calls open in front instead of staying hidden"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (!canFullScreenIncoming) {
+                        Button(
+                            onClick = onRequestFullScreenIncoming,
+                            modifier = Modifier.testTag("enable_fullscreen_calls_button")
+                        ) {
+                            Text("Allow")
+                        }
+                    }
+                }
+            }
+
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -601,11 +637,12 @@ fun CallSettingsBottomSheet(
                         text = "Contacts: ${if (hasContacts) "Granted" else "Needed"} • " +
                             "Call Log: ${if (hasCallLog) "Granted" else "Needed"} • " +
                             "Phone: ${if (hasPhone) "Granted" else "Needed"} • " +
-                            "Microphone: ${if (hasAudio) "Granted" else "Needed"}",
+                            "Mic: ${if (hasAudio) "Granted" else "Needed"} • " +
+                            "Notifications: ${if (hasNotifications) "Granted" else "Needed"}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (!hasContacts || !hasCallLog || !hasPhone || !hasAudio) {
+                    if (!hasContacts || !hasCallLog || !hasPhone || !hasAudio || !hasNotifications) {
                         OutlinedButton(
                             onClick = onRequestPermissions,
                             modifier = Modifier.testTag("settings_grant_permissions_button")

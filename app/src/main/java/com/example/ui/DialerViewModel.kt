@@ -1,10 +1,13 @@
 package com.example.ui
 
 import android.app.Application
+import android.app.NotificationManager
 import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.telecom.TelecomManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -272,6 +275,35 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         repo.hasPermission(android.Manifest.permission.CALL_PHONE) &&
             repo.hasPermission(android.Manifest.permission.READ_PHONE_STATE)
     fun hasAudioPermission(): Boolean = repo.hasPermission(android.Manifest.permission.RECORD_AUDIO)
+    fun hasNotificationPermission(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            repo.hasPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            true
+        }
+
+    fun canUseFullScreenIntent(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.canUseFullScreenIntent() == true
+            } catch (_: Throwable) {
+                false
+            }
+        } else {
+            true
+        }
+    }
+
+    fun buildFullScreenIntentSettingsIntent(): Intent? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                data = Uri.parse("package:${ctx.packageName}")
+            }
+        } else {
+            null
+        }
+    }
 
     fun isDefaultDialer(): Boolean {
         return try {

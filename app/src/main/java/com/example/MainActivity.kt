@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -76,6 +77,9 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.getBooleanExtra("open_incall", false)) {
+            updateLockscreenCallFlags(true)
+        }
         val action = intent.action
         val data: Uri? = intent.data
         if ((action == Intent.ACTION_DIAL || action == Intent.ACTION_VIEW) && data?.scheme == "tel") {
@@ -85,6 +89,28 @@ class MainActivity : ComponentActivity() {
             }
         } else if (action == Intent.ACTION_CALL_BUTTON) {
             viewModel.openDialpad()
+        }
+    }
+
+    fun updateLockscreenCallFlags(hasCall: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(hasCall)
+            setTurnScreenOn(hasCall)
+        }
+        if (hasCall) {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
+                    WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            window.clearFlags(
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
+                    WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
         }
     }
 }
@@ -152,11 +178,18 @@ fun BrilliantPhoneApp(viewModel: DialerViewModel) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val hasActiveCall = activeVoipCall != null || activeSystemCall != null
+    LaunchedEffect(hasActiveCall) {
+        (context as? MainActivity)?.updateLockscreenCallFlags(hasActiveCall)
+    }
+
     LaunchedEffect(Unit) {
         if (!viewModel.hasContactPermission() ||
             !viewModel.hasCallLogPermission() ||
             !viewModel.hasPhonePermissions() ||
-            !viewModel.hasAudioPermission()
+            !viewModel.hasAudioPermission() ||
+            !viewModel.hasNotificationPermission()
         ) {
             requestAllCallingPermissions()
         }
@@ -330,8 +363,13 @@ fun BrilliantPhoneApp(viewModel: DialerViewModel) {
             hasCallLog = viewModel.hasCallLogPermission(),
             hasPhone = viewModel.hasPhonePermissions(),
             hasAudio = viewModel.hasAudioPermission(),
+            hasNotifications = viewModel.hasNotificationPermission(),
+            canFullScreenIncoming = viewModel.canUseFullScreenIntent(),
             onRequestDefaultDialer = {
                 viewModel.buildDefaultDialerIntent()?.let { defaultDialerLauncher.launch(it) }
+            },
+            onRequestFullScreenIncoming = {
+                viewModel.buildFullScreenIntentSettingsIntent()?.let { defaultDialerLauncher.launch(it) }
             },
             onRequestPermissions = requestAllCallingPermissions,
             onOpenBrilliantConnect = viewModel::openBrilliantSheet,

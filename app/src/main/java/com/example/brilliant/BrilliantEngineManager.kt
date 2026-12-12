@@ -20,6 +20,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.PowerManager
+import android.os.Process
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.WindowManager
@@ -30,6 +31,7 @@ import com.beint.project.core.SignalingEventType
 import com.beint.project.core.wrapper.ProjectWrapper
 import com.beint.project.core.wrapper.ProxyVideoConsumerCallback
 import com.beint.project.core.wrapper.UrlConfig
+import com.example.MainActivity
 import com.example.data.local.BrilliantCallLogEntity
 import com.example.data.local.PhoneDatabase
 import kotlinx.coroutines.CoroutineScope
@@ -362,7 +364,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         try {
             ProjectWrapper.setAppState(inForeground)
         } catch (_: Throwable) {}
-        if (inForeground && prefs.reload().isLoggedIn) {
+        if (inForeground && prefs.reload().isLoggedIn && _activeCall.value == null) {
             scope.launch {
                 ensureEngineConnected("app-resume")
             }
@@ -405,7 +407,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                     inviteHandler.post {
                         try { ProjectWrapper.onNetChange(1) } catch (_: Throwable) {}
                     }
-                    if (changed || !isConnected() || !registered) {
+                    if (_activeCall.value == null && (changed || !isConnected() || !registered)) {
                         log("Network available (changed=$changed) — checking engine")
                         scheduleReconnect("network-available", forceRestart = changed || !isConnected())
                     }
@@ -470,10 +472,10 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         }
     }
 
-    private fun startForegroundService() {
+    private fun startForegroundService(inCall: Boolean = false) {
         try {
             val svc = Intent(ctx, BrilliantService::class.java).apply {
-                action = BrilliantService.ACTION_START_ONLINE
+                action = if (inCall) BrilliantService.ACTION_START_IN_CALL else BrilliantService.ACTION_START_ONLINE
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 ctx.startForegroundService(svc)
@@ -493,13 +495,15 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                 try {
                     Thread.sleep(12_000L)
                     if (!jniLoaded || !prefs.reload().isLoggedIn) continue
+                    // Never restart or tear down the VoIP engine while a call is active
+                    if (_activeCall.value != null) continue
                     val connected = isConnected()
                     if (!started || !connected || !registered) {
                         log("Keepalive detected disconnect (started=$started connected=$connected reg=$registered)")
                         ensureEngineConnected("keepalive-disconnected", forceRestart = !connected)
                     } else {
                         try { ProjectWrapper.sendPing() } catch (_: Throwable) {}
-                        if (!isConnected() || !registered) {
+                        if (_activeCall.value == null && (!isConnected() || !registered)) {
                             log("Keepalive detected drop after ping, reconnecting")
                             registered = false
                             ensureEngineConnected("keepalive-ping-drop", forceRestart = true)
@@ -564,6 +568,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         callConnected = false
         sawCallProgress = false
         acquireCallWakeLock()
+        startForegroundService(inCall = true)
         _activeCall.value = ActiveVoipCall(
             callId = callId,
             number = callee,
@@ -700,6 +705,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
             statusNote = "Brilliant Out • HD Audio"
         )
         dismissIncomingNotification()
+        startForegroundService(inCall = true)
         restartAudioIfNeeded()
     }
 
@@ -811,8 +817,10 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                         }
                         if (speaker != null) am.setCommunicationDevice(speaker)
                         else am.isSpeakerphoneOn = true
-                    } else {
+                    } else if (am.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
                         am.clearCommunicationDevice()
+                    } else {
+                        am.isSpeakerphoneOn = false
                     }
                 } else {
                     am.isSpeakerphoneOn = on
@@ -905,7 +913,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                             it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
                         }
                         if (spk != null) am.setCommunicationDevice(spk)
-                    } else {
+                    } else if (am.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
                         am.clearCommunicationDevice()
                     }
                 } else {
@@ -920,6 +928,9 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         audioRunning = true
 
         recThread = Thread({
+            try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+            } catch (_: Throwable) {}
             var localRec: AudioRecord? = null
             micReadStatus = "OK"
             try {
@@ -928,7 +939,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT
                 )
-                val bufSize = maxOf(min, frame * 4)
+                val bufSize = maxOf(min, frame * 8)
                 val rec = AudioRecord(
                     MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                     rate,
@@ -945,7 +956,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                     return@Thread
                 }
                 rec.startRecording()
-                log("Recorder started rate=$rate min=$min")
+                log("Recorder started rate=$rate min=$min buf=$bufSize")
                 val buf = ByteArray(frame)
                 val silent = ByteArray(frame)
                 while (audioRunning) {
@@ -957,8 +968,12 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                             if (txFramesCount == 1L) log("TX audio flowing (${n}B)")
                         }
                     } else {
-                        micReadStatus = "Read($n)"
-                        Thread.sleep(5)
+                        if (n < 0) {
+                            micReadStatus = "Read($n)"
+                            Thread.sleep(5)
+                        } else {
+                            Thread.sleep(2)
+                        }
                     }
                 }
             } catch (t: Throwable) {
@@ -971,6 +986,9 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         }, "BrilliantRecorder").apply { start() }
 
         playThread = Thread({
+            try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+            } catch (_: Throwable) {}
             var localTrk: AudioTrack? = null
             var lastUiReportMs = 0L
             try {
@@ -979,7 +997,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                     AudioFormat.CHANNEL_OUT_MONO,
                     AudioFormat.ENCODING_PCM_16BIT
                 )
-                val bufSize = maxOf(min, frame * 4)
+                val bufSize = maxOf(min, frame * 8)
                 val trk = AudioTrack(
                     AudioManager.STREAM_VOICE_CALL,
                     rate,
@@ -996,18 +1014,21 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                     return@Thread
                 }
                 trk.play()
-                log("Player started rate=$rate min=$min")
+                log("Player started rate=$rate min=$min buf=$bufSize")
                 val buf = ByteArray(frame)
                 while (audioRunning) {
                     val n = if (callConnected) ProjectWrapper.getAudio(buf, frame) else 0
                     if (n > 0) {
-                        trk.write(buf, 0, minOf(n, frame))
+                        val written = trk.write(buf, 0, minOf(n, frame))
+                        if (written < 0) {
+                            log("AudioTrack write error=$written")
+                        }
                         rxFramesCount++
                         if (rxFramesCount == 1L) {
                             log("RX audio flowing (${n}B)")
                         }
                     } else {
-                        Thread.sleep(5)
+                        Thread.sleep(2)
                     }
                     val now = System.currentTimeMillis()
                     if (callConnected && now - lastUiReportMs >= 1000L) {
@@ -1186,6 +1207,9 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                 val iid = e.incomingCallId?.takeIf { it.isNotBlank() }
                     ?: e.callId?.takeIf { it.isNotBlank() }
                     ?: UUID.randomUUID().toString()
+                if (_activeCall.value?.callId == iid) {
+                    return
+                }
                 val num = BrilliantApiClient.normalizeBdNumber(e.callNumber)
                 val resolvedName = contactResolver?.invoke(num) ?: e.displayName?.takeIf { it.isNotBlank() }
                 incomingCallId = iid
@@ -1218,7 +1242,22 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                     } else {
                         ctx.startService(svc)
                     }
-                } catch (_: Throwable) {}
+                } catch (t: Throwable) {
+                    log("Incoming FGS error: ${t.message}")
+                }
+                try {
+                    val launch = Intent(ctx, MainActivity::class.java).apply {
+                        addFlags(
+                            Intent.FLAG_ACTIVITY_NEW_TASK or
+                                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                        )
+                        putExtra("open_incall", true)
+                    }
+                    ctx.startActivity(launch)
+                } catch (t: Throwable) {
+                    log("Incoming launch UI fallback to notification: ${t.message}")
+                }
             }
             SignalingEventType.status_event_call_prepared,
             SignalingEventType.call_event_type_inprogress,
@@ -1250,13 +1289,16 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                     connectedAtMs = _activeCall.value?.connectedAtMs ?: System.currentTimeMillis(),
                     statusNote = "Brilliant Out • HD Audio"
                 )
+                startForegroundService(inCall = true)
                 restartAudioIfNeeded()
             }
             SignalingEventType.status_event_audio,
             SignalingEventType.call_event_result_accept -> {
                 sawCallProgress = true
-                // Start audio device early without prematurely starting the call timer or flipping phase to ACTIVE
-                startAudio()
+                // Per AUDIO INFO: audio starts strictly after accept/connect
+            }
+            SignalingEventType.status_event_noaudio -> {
+                log("Warning: native engine reported status_event_noaudio")
             }
             SignalingEventType.call_event_type_notenoughcredit,
             SignalingEventType.call_event_type_busy_here,
