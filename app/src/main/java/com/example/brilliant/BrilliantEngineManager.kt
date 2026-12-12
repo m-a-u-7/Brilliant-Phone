@@ -147,6 +147,9 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
     @Volatile private var lastReconnectAttemptMs = 0L
     @Volatile private var reconnecting = false
     @Volatile private var networkCallbackRegistered = false
+    @Volatile private var lastRxEventMs = 0L
+    @Volatile private var lastPingSentMs = 0L
+    @Volatile private var awaitingPong = false
     private var callWakeLock: PowerManager.WakeLock? = null
 
     @Volatile private var audioRunning = false
@@ -323,6 +326,8 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
             dm.widthPixels, dm.heightPixels, 1, 1, 0
         )
         started = (r == 0)
+        lastRxEventMs = System.currentTimeMillis()
+        awaitingPong = false
         try { ProjectWrapper.startLogs() } catch (_: Throwable) {}
         try { ProjectWrapper.setVideoHandler(ProxyVideoConsumerCallback()) } catch (_: Throwable) {}
         try { ProjectWrapper.setAppState(true) } catch (_: Throwable) {}
@@ -343,6 +348,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         } catch (_: Throwable) {}
         started = false
         registered = false
+        awaitingPong = false
         attempt = 0
         _engineState.value = _engineState.value.copy(
             registrationState = EngineRegistrationState.IDLE,
@@ -366,8 +372,10 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
 
     fun onAppForeground(inForeground: Boolean) {
         if (!jniLoaded) return
+        // Always keep setAppState(true) so Zangi routes incoming INVITEs over the persistent socket
+        // instead of attempting push wakeups and returning Busy.
         try {
-            ProjectWrapper.setAppState(inForeground)
+            ProjectWrapper.setAppState(true)
         } catch (_: Throwable) {}
         if (inForeground && prefs.reload().isLoggedIn && _activeCall.value == null) {
             scope.launch {
@@ -445,18 +453,52 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         }
     }
 
+    private fun verifyLivePong(timeoutMs: Long = 1500L): Boolean {
+        if (!jniLoaded || !started || !isConnected() || !registered) return false
+        val rxAge = System.currentTimeMillis() - lastRxEventMs
+        if (rxAge in 0..8_000L) return true
+        val pingTs = System.currentTimeMillis()
+        lastPingSentMs = pingTs
+        awaitingPong = true
+        try {
+            ProjectWrapper.sendPing()
+        } catch (_: Throwable) {
+            return false
+        }
+        val deadline = pingTs + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (!isConnected() || !registered) return false
+            if (lastRxEventMs >= pingTs) {
+                awaitingPong = false
+                return true
+            }
+            try { Thread.sleep(100L) } catch (_: Throwable) { break }
+        }
+        return lastRxEventMs >= pingTs && isConnected() && registered
+    }
+
     private fun ensureEngineConnected(reason: String, forceRestart: Boolean = false): Boolean {
         if (!prefs.reload().isLoggedIn) return false
         if (!loadJni()) return false
+        if (reconnecting) {
+            for (i in 0 until 15) {
+                if (!reconnecting) break
+                try { Thread.sleep(200L) } catch (_: Throwable) { break }
+            }
+            if (started && isConnected() && registered && !forceRestart) return true
+        }
         if (!forceRestart && started && isConnected() && registered) {
-            try { ProjectWrapper.sendPing() } catch (_: Throwable) {}
-            if (isConnected() && registered) return true
+            if (verifyLivePong(timeoutMs = 1500L)) return true
+            log("Zombie socket detected ($reason) — pong timeout, restarting engine")
+            registered = false
+            awaitingPong = false
         }
         if (reconnecting) return registered && isConnected()
         reconnecting = true
         return try {
-            log("Reconnecting engine ($reason, connected=${isConnected()}, reg=$registered)")
-            if (!forceRestart && started && !isConnected()) {
+            val needFullRestart = forceRestart || !isConnected() || !registered
+            log("Reconnecting engine ($reason, connected=${isConnected()}, reg=$registered, force=$needFullRestart)")
+            if (!needFullRestart && started && !isConnected()) {
                 try {
                     val rc = ProjectWrapper.reconnect(0)
                     log("ProjectWrapper.reconnect(0)=$rc")
@@ -498,21 +540,26 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         Thread({
             while (true) {
                 try {
-                    Thread.sleep(12_000L)
+                    Thread.sleep(10_000L)
                     if (!jniLoaded || !prefs.reload().isLoggedIn) continue
                     // Never restart or tear down the VoIP engine while a call is active
                     if (_activeCall.value != null) continue
+                    try { ProjectWrapper.setAppState(true) } catch (_: Throwable) {}
                     val connected = isConnected()
+                    val now = System.currentTimeMillis()
                     if (!started || !connected || !registered) {
                         log("Keepalive detected disconnect (started=$started connected=$connected reg=$registered)")
-                        ensureEngineConnected("keepalive-disconnected", forceRestart = !connected)
-                    } else {
+                        awaitingPong = false
+                        ensureEngineConnected("keepalive-disconnected", forceRestart = true)
+                    } else if (awaitingPong && now - lastPingSentMs >= 6_000L && lastRxEventMs < lastPingSentMs) {
+                        log("Keepalive pong timeout (${now - lastPingSentMs}ms) — forcing clean reconnect")
+                        registered = false
+                        awaitingPong = false
+                        ensureEngineConnected("keepalive-pong-timeout", forceRestart = true)
+                    } else if (now - lastRxEventMs >= 10_000L) {
+                        lastPingSentMs = now
+                        awaitingPong = true
                         try { ProjectWrapper.sendPing() } catch (_: Throwable) {}
-                        if (_activeCall.value == null && (!isConnected() || !registered)) {
-                            log("Keepalive detected drop after ping, reconnecting")
-                            registered = false
-                            ensureEngineConnected("keepalive-ping-drop", forceRestart = true)
-                        }
                     }
                 } catch (_: Throwable) {}
             }
@@ -647,7 +694,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                 }
             }
 
-            // Watchdog: if still DIALING with zero progress after a few seconds and socket died, auto-recover once
+            // Watchdog: if still DIALING with zero progress after ~4s, verify socket liveness and recover once
             var retriedAfterDrop = false
             for (step in 0 until 16) {
                 Thread.sleep(500L)
@@ -656,10 +703,17 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                 if (sawCallProgress || callConnected || cur.phase != VoipCallPhase.DIALING) {
                     return@launch
                 }
-                if (!retriedAfterDrop && (!isConnected() || !registered)) {
+                val deadOrStuck = !isConnected() || !registered || (step >= 7 && !verifyLivePong(timeoutMs = 1200L))
+                if (!retriedAfterDrop && deadOrStuck) {
                     retriedAfterDrop = true
-                    log("Dial watchdog: socket disconnected during dialing, recovering...")
+                    log("Dial watchdog: socket dead/stalled during dialing (step=$step), recovering...")
                     _activeCall.value = cur.copy(statusNote = "Connection dropped — reconnecting...")
+                    inviteHandler.post {
+                        try {
+                            ProjectWrapper.hangupCall(callId)
+                            if (!ProjectWrapper.isCallIdle()) ProjectWrapper.closeCall(callId)
+                        } catch (_: Throwable) {}
+                    }
                     if (ensureEngineConnected("dial-watchdog", forceRestart = true)) {
                         val activeNow = _activeCall.value ?: return@launch
                         if (activeNow.callId != callId) return@launch
@@ -726,7 +780,10 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
             inviteHandler.post {
                 try {
                     val r = ProjectWrapper.declineCall(id)
-                    log("declineCall=$r")
+                    log("declineCall=$r idle=${ProjectWrapper.isCallIdle()}")
+                    if (!ProjectWrapper.isCallIdle()) {
+                        ProjectWrapper.closeCall(id)
+                    }
                 } catch (_: Throwable) {}
             }
         }
@@ -749,7 +806,10 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
             inviteHandler.post {
                 try {
                     val r = ProjectWrapper.hangupCall(id)
-                    log("hangupCall=$r")
+                    log("hangupCall=$r idle=${ProjectWrapper.isCallIdle()}")
+                    if (!ProjectWrapper.isCallIdle()) {
+                        ProjectWrapper.closeCall(id)
+                    }
                 } catch (_: Throwable) {}
             }
         }
@@ -917,17 +977,18 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                 am.mode = AudioManager.MODE_IN_COMMUNICATION
                 am.isMicrophoneMute = muted
                 val speakerOn = _activeCall.value?.isSpeakerOn ?: false
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    if (speakerOn) {
+                if (speakerOn) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         val spk = am.availableCommunicationDevices.firstOrNull {
                             it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
                         }
                         if (spk != null) am.setCommunicationDevice(spk)
-                    } else if (am.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
-                        am.clearCommunicationDevice()
+                        else am.isSpeakerphoneOn = true
+                    } else {
+                        am.isSpeakerphoneOn = true
                     }
                 } else {
-                    am.isSpeakerphoneOn = speakerOn
+                    am.isSpeakerphoneOn = false
                 }
                 ProjectWrapper.setSpeakerphoneOn(speakerOn)
             } catch (t: Throwable) {
@@ -949,8 +1010,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT
                 )
-                // Low-latency 40ms capture floor (2 frames) for faster TX delivery
-                val bufSize = maxOf(min, frame * 2)
+                val bufSize = maxOf(min, frame * 4)
                 val rec = AudioRecord(
                     MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                     rate,
@@ -972,17 +1032,15 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                 val silent = ByteArray(frame)
                 while (audioRunning) {
                     val n = rec.read(buf, 0, frame)
-                    if (n > 0) {
-                        if (callConnected) {
-                            ProjectWrapper.sendAudio(if (muted) silent else buf, n)
-                            txFramesCount++
-                            if (txFramesCount == 1L) log("TX audio flowing (${n}B)")
-                        }
+                    if (n > 0 && callConnected) {
+                        ProjectWrapper.sendAudio(if (muted) silent else buf, n)
+                        txFramesCount++
+                        if (txFramesCount == 1L) log("TX audio flowing (${n}B)")
                     } else if (n < 0) {
                         micReadStatus = "Read($n)"
-                        Thread.sleep(2)
+                        Thread.sleep(5)
                     } else {
-                        Thread.sleep(1)
+                        Thread.sleep(5)
                     }
                 }
             } catch (t: Throwable) {
@@ -999,45 +1057,22 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                 Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
             } catch (_: Throwable) {}
             var localTrk: AudioTrack? = null
-            var lastUiReportMs = 0L
             try {
                 val min = AudioTrack.getMinBufferSize(
                     rate,
                     AudioFormat.CHANNEL_OUT_MONO,
                     AudioFormat.ENCODING_PCM_16BIT
                 )
-                // Low-latency 40ms playback buffer (2 frames) to cut RX delay
-                val bufSize = maxOf(min, frame * 2)
-                val trk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    AudioTrack.Builder()
-                        .setAudioAttributes(
-                            AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                .setLegacyStreamType(AudioManager.STREAM_VOICE_CALL)
-                                .build()
-                        )
-                        .setAudioFormat(
-                            AudioFormat.Builder()
-                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                                .setSampleRate(rate)
-                                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                                .build()
-                        )
-                        .setTransferMode(AudioTrack.MODE_STREAM)
-                        .setBufferSizeInBytes(bufSize)
-                        .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-                        .build()
-                } else {
-                    AudioTrack(
-                        AudioManager.STREAM_VOICE_CALL,
-                        rate,
-                        AudioFormat.CHANNEL_OUT_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT,
-                        bufSize,
-                        AudioTrack.MODE_STREAM
-                    )
-                }
+                // Standard STREAM_VOICE_CALL 4-frame buffer preserves hardware VoIP DSP AEC and prevents underrun repeats
+                val bufSize = maxOf(min, frame * 4)
+                val trk = AudioTrack(
+                    AudioManager.STREAM_VOICE_CALL,
+                    rate,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufSize,
+                    AudioTrack.MODE_STREAM
+                )
                 localTrk = trk
                 player = trk
                 if (trk.state != AudioTrack.STATE_INITIALIZED) {
@@ -1049,33 +1084,18 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                 log("Player started rate=$rate min=$min buf=$bufSize")
                 val buf = ByteArray(frame)
                 while (audioRunning) {
-                    var drainedAny = false
-                    while (audioRunning && callConnected) {
-                        val n = ProjectWrapper.getAudio(buf, frame)
-                        if (n > 0) {
-                            drainedAny = true
-                            val written = trk.write(buf, 0, minOf(n, frame))
-                            if (written < 0) {
-                                log("AudioTrack write error=$written")
-                            }
-                            rxFramesCount++
-                            if (rxFramesCount == 1L) {
-                                log("RX audio flowing (${n}B)")
-                            }
-                        } else {
-                            break
+                    val n = if (callConnected) ProjectWrapper.getAudio(buf, frame) else 0
+                    if (n > 0) {
+                        val written = trk.write(buf, 0, minOf(n, frame))
+                        if (written < 0) {
+                            log("AudioTrack write error=$written")
                         }
-                    }
-                    if (!drainedAny) {
-                        Thread.sleep(1)
-                    }
-                    val now = System.currentTimeMillis()
-                    if (callConnected && now - lastUiReportMs >= 1000L) {
-                        lastUiReportMs = now
-                        updateAudioDiag(
-                            "${rate}Hz aec=$initAudioResult mic=$micReadStatus TX:$txFramesCount RX:$rxFramesCount" +
-                                if (lastEventName.isNotBlank()) " • $lastEventName" else ""
-                        )
+                        rxFramesCount++
+                        if (rxFramesCount == 1L) {
+                            log("RX audio flowing (${n}B)")
+                        }
+                    } else {
+                        Thread.sleep(5)
                     }
                 }
             } catch (t: Throwable) {
@@ -1165,15 +1185,25 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         durationSec: Long,
         failureBanner: String? = null
     ) {
+        val closingId = currentCallId ?: incomingCallId
         finalizeCallRecord(finalType, durationSec)
         callConnected = false
         sawCallProgress = false
-        stopAudio()
+        audioCtrlHandler.post { stopAudio() }
         releaseCallWakeLock()
         dismissIncomingNotification()
         currentCallId = null
         incomingCallId = null
         muted = false
+        if (closingId != null && jniLoaded) {
+            inviteHandler.post {
+                try {
+                    if (!ProjectWrapper.isCallIdle()) {
+                        ProjectWrapper.closeCall(closingId)
+                    }
+                } catch (_: Throwable) {}
+            }
+        }
         val current = _activeCall.value
         if (failureBanner != null && current != null) {
             val endedCall = current.copy(
@@ -1195,6 +1225,8 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
 
     override fun onEvent(e: RtmpEvent?) {
         if (e == null) return
+        lastRxEventMs = System.currentTimeMillis()
+        awaitingPong = false
         val t = e.eventType
         if (t != SignalingEventType.event_pong && t != SignalingEventType.event_ping) {
             lastEventName = t.name
@@ -1239,6 +1271,9 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                 )
                 if (attempt < 3) {
                     scope.launch { startEngine(forceRetryVariant = true) }
+                } else {
+                    // Reset back to last working variant so keepalive can cleanly re-register
+                    attempt = lastWorkingAttempt
                 }
             }
             SignalingEventType.call_event_type_incoming,
@@ -1406,12 +1441,13 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
 
     override fun onService(a: String?, b: String?) {
         if (a.isNullOrBlank()) return
-        val detail = if (b.isNullOrBlank()) a else "$a ($b)"
         if (!a.startsWith("statistics")) {
-            log("Service: $detail")
+            lastRxEventMs = System.currentTimeMillis()
+            log("Service: $a${if (b.isNullOrBlank()) "" else " ($b)"}")
         }
         if (a == "socketEventHandler" && !isConnected() && prefs.reload().isLoggedIn) {
             registered = false
+            awaitingPong = false
             _engineState.value = _engineState.value.copy(
                 registrationState = EngineRegistrationState.CONNECTING,
                 statusMessage = "Socket reset — reconnecting..."

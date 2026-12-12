@@ -536,8 +536,10 @@ fun CallSettingsBottomSheet(
     hasAudio: Boolean,
     hasNotifications: Boolean,
     canFullScreenIncoming: Boolean,
+    isBatteryUnrestricted: Boolean,
     onRequestDefaultDialer: () -> Unit,
     onRequestFullScreenIncoming: () -> Unit,
+    onRequestBatteryUnrestricted: () -> Unit,
     onRequestPermissions: () -> Unit,
     onOpenBrilliantConnect: () -> Unit,
     onDismiss: () -> Unit
@@ -618,6 +620,38 @@ fun CallSettingsBottomSheet(
                             modifier = Modifier.testTag("enable_fullscreen_calls_button")
                         ) {
                             Text("Allow")
+                        }
+                    }
+                }
+            }
+
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(14.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Background Battery Saver", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = if (isBatteryUnrestricted) {
+                                "Unrestricted — Brilliant stays online for incoming calls"
+                            } else {
+                                "Set Brilliant Phone to 'No restrictions' so incoming calls don't fail when screen is off"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (!isBatteryUnrestricted) {
+                        Button(
+                            onClick = onRequestBatteryUnrestricted,
+                            modifier = Modifier.testTag("battery_unrestricted_button")
+                        ) {
+                            Text("Fix")
                         }
                     }
                 }

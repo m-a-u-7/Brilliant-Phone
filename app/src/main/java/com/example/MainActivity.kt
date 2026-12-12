@@ -382,11 +382,15 @@ fun BrilliantPhoneApp(viewModel: DialerViewModel) {
             hasAudio = viewModel.hasAudioPermission(),
             hasNotifications = viewModel.hasNotificationPermission(),
             canFullScreenIncoming = viewModel.canUseFullScreenIntent(),
+            isBatteryUnrestricted = viewModel.isIgnoringBatteryOptimizations(),
             onRequestDefaultDialer = {
                 viewModel.buildDefaultDialerIntent()?.let { defaultDialerLauncher.launch(it) }
             },
             onRequestFullScreenIncoming = {
                 viewModel.buildFullScreenIntentSettingsIntent()?.let { defaultDialerLauncher.launch(it) }
+            },
+            onRequestBatteryUnrestricted = {
+                defaultDialerLauncher.launch(viewModel.buildBatteryOptimizationSettingsIntent())
             },
             onRequestPermissions = requestAllCallingPermissions,
             onOpenBrilliantConnect = viewModel::openBrilliantSheet,

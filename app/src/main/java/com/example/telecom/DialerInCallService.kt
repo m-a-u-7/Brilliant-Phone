@@ -137,7 +137,11 @@ class DialerInCallService : InCallService() {
         }
         val number = call.details.handle?.schemeSpecificPart.orEmpty()
         val displayName = call.details.callerDisplayName?.takeIf { it.isNotBlank() }
-            ?: call.details.contactDisplayName?.takeIf { it.isNotBlank() }
+            ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                call.details.contactDisplayName?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
         _systemCall.update { existing ->
             val connectedAt = when {
                 state == Call.STATE_ACTIVE -> existing?.connectedAtMs ?: System.currentTimeMillis()

@@ -450,6 +450,19 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun isIgnoringBatteryOptimizations(): Boolean {
+        return try {
+            val pm = ctx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            pm?.isIgnoringBatteryOptimizations(ctx.packageName) == true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun buildBatteryOptimizationSettingsIntent(): Intent {
+        return Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+    }
+
     fun isDefaultDialer(): Boolean {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
