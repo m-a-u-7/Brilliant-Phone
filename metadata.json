@@ -1,0 +1,6 @@
+{
+  "name": "Brilliant Phone",
+  "description": "Google Phone-style dialer with Brilliant Out VoIP calling, dual-SIM picker, OTP login, balance check, and unified call history.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

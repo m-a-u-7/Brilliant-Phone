@@ -1,0 +1,1808 @@
+# Brilliant Connect — সম্পূর্ণ তথ্য ও কোড
+
+## প্রমাণিত অবস্থা (2026-12-12, Redmi Note 12 5G)
+- OTP login, balance, rate: REST API + certificate pinning দিয়ে কাজ করে
+- Native VoIP engine: outgoing Brilliant Out + incoming দুটোই কাজ করে, দুইদিকে audio
+- Audio rate 8000, frame 320; prepareCall=0, trying=-5, callVoip=-1 (তবু কল হয়)
+
+## মূল তথ্য
+- Package: com.brilliant.connect.com.bd, version 3.6.4 (412)
+- API host: nservices.brilliant.com.bd, base https://nservices.brilliant.com.bd/zangiServices, prefix ba
+- Signaling: nba.zangi.com:5223 (443 fallback), sipHost খালি হলেও চলে
+- Certificate pin SHA-256: C3:AA:4E:B2:30:36:20:CF:C7:EA:36:D2:BC:2C:5F:4B:A9:F9:62:16:72:4A:D6:BC:CF:AA:E6:40:FE:AB:89:6F
+- OTP: username = local নম্বর (880 ছাড়া), countryCode=880 আলাদা
+- Login: username = 880..., device_token অবশ্যই engine UDID-এর সমান হতে হবে
+- Settings/register endpoint 404, দরকার নেই
+- Callback বন্ধ: callBack price/quantity 0, outCall ~0.4025 BDT/min
+- ProjectWrapper.getIpAddress() Java method না থাকলে native crash (JNI mid==null)
+- Incoming: foreground service (phoneCall + MANAGE_OWN_CALLS), trying() on incoming, acceptCall(callId, audioCodec, videoCodec, ip, 2) InviteHandlerThread-এ, audio on accept
+- PhoneAccount register হয় কিন্তু disabled থাকে, Calling accounts-এ দেখা যায় না — SIM তালিকায় আনা যায়নি
+- সঠিক enable command (AOSP যাচাই): cmd telecom set-phone-account-enabled <component> <id> <user-serial>
+
+## ফাইল
+- brilliant-api-domains-3.6.4.txt — সব domain, endpoint, UrlConfig enum
+- code/ — পুরো working code (BrilliantActivity, BrilliantEngine, wrapper stubs)
+
+===== API/DOMAINS =====
+Brilliant Connect 3.6.4 (com.brilliant.connect.com.bd, versionCode 412)
+API + domain list — extracted from jadx decompile (Java) + native libprojectcore_light.so strings
+Code evidence only; no live request was made. Reconstructed URLs are marked.
+
+=== MAIN DOMAINS (Brilliant / Intercloud) ===
+nservices.brilliant.com.bd  <- main API host (UrlConfig.hostName)
+app.brilliant.com.bd        <- app link / privacy / OTP help / QR web
+brilliant.com.bd            <- main site, /user support link
+payment.brilliant.com.bd    <- payment auth key API (native string)
+appsrv.intercloud.com.bd    <- SMS rate page
+services.brilliant.com      <- deep-link host check in MainActivity (note: .com, not .com.bd)
+brilliant.com               <- deep-link host check in MainActivity
+v4-services.<suffix>        <- native fragment 'https://v4-services.' ; full suffix is built in native code, not plain in strings (SERVICES_V4_LINK, used for {link}/v4/networks)
+
+=== ZANGI / ENGINE DOMAINS (app is Zangi-based, package com.beint.project) ===
+zangi.com                   <- /networks, /services, /top-up, /i/ invite
+test-api.zangi.io           <- test auth check endpoint in code
+conf.zangi.com              <- native libprojectcore.so
+tcp.zangi.com               <- native libprojectcore.so (signaling/TCP)
+msg.hawkstream.com          <- default XMPP network (DEFAULT_NETWORK_XMPP), user JID suffix @msg.hawkstream.com
+zconfiguration.s3.eu-west-1.amazonaws.com <- hosts.txt config (HOST_URL / GetHostsRequest)
+zvx1.zangi.com, zvx2.zangi.com  <- in ServerFragment server list
+zms-us1.hawkstream.com, vzgo.hawkstream.com, smstest.hawkstream.com, zvc7.hawkstream.com, aws.hawkstream.com, aws0-aws10.hawkstream.com, nodecast.com <- ServerFragment list (debug/server picker, may not be production)
+
+=== THIRD-PARTY DOMAINS IN OWN CODE ===
+api.giphy.com
+maps.googleapis.com
+graph.facebook.com
+www.facebook.com
+play.google.com
+cdn-icons-png.flaticon.com
+
+=== BASE / PREFIX ===
+baseLink = https://nservices.brilliant.com.bd/zangiServices
+hostName = nservices.brilliant.com.bd
+prefix   = ba   (sent as x-access-prefix header; also appended at end of most endpoint URLs)
+Headers seen in code: x-access-number, x-access-token, x-access-prefix, Content-Type application/json
+Most ZangiHTTPServices calls are POST with parameters as query string (getResponse/doPost in code).
+
+=== HARDCODED FULL URLs (Java) ===
+https://nservices.brilliant.com.bd/zangiServices/v3/getSignedUrlList/ba
+https://nservices.brilliant.com.bd/zangiServices/v3/delivery/ba
+https://nservices.brilliant.com.bd/zangiServices/v3/senddelivery/ba
+https://nservices.brilliant.com.bd/zangiServices/v3/sendmsgclient/ba
+https://nservices.brilliant.com.bd/zangiServices/v4/crash/report/
+https://appsrv.intercloud.com.bd/smsgateway/smsrate?PhoneNumber=<number>
+https://app.brilliant.com.bd/privacy.html
+https://app.brilliant.com.bd/otp
+https://brilliant.com.bd/user
+http://test-api.zangi.io/v3/auth/check/zz   (also /{prefix} in Retrofit)
+https://api.giphy.com/v1/gifs
+https://maps.googleapis.com/maps/api/staticmap?center=...
+https://zangi.com/networks
+https://zangi.com/services
+
+=== HARDCODED FULL URLs (native libprojectcore_light.so) ===
+https://nservices.brilliant.com.bd/
+https://app.brilliant.com.bd
+https://app.brilliant.com.bd/privacy.html
+https://payment.brilliant.com.bd/ogo/api/Authentication/GetAuthKey
+https://zconfiguration.s3.eu-west-1.amazonaws.com/hosts.txt
+http://zangi.com
+http://zangi.com/i/
+http://zangi.com/top-up
+https://v4-services.   (fragment only)
+
+=== RETROFIT API (HTTPServicesApi.java, base = BASE_LINK from native) ===
+GET  call-rates/{currency}
+GET  call-rates/{currency}/{countryCode}
+GET  /v3/GetPaymentHistory/{prefix}        (code passes 'zz')
+GET  /v3/getUserServices/{prefix}
+GET  /v2/location2
+GET  /v3/getCallHistory/{prefix}           (code passes 'zz')
+GET  http://test-api.zangi.io/v3/auth/check/{prefix}?email=
+GET  /v3/getServiceByToken/{prefix}?token=
+GET  {link}/v4/networks/{token}            (link = SERVICES_V4_LINK)
+GET  /v3/joinService/{prefix}?serviceId=
+POST {link}/v4/networks                    (form token)
+GET  /v3/leaveService/{prefix}?serviceId=
+DELETE {link}/v4/networks/{networkId}
+POST v3/auth/signInVN/{prefix}             (form: username, verifyCode, device_token, ...)
+GET  v3/auth/signInByEmailVN/{prefix}
+POST v3/auth/signInByEmailPass/{prefix}
+POST v3/auth/signInByPassword/{prefix}
+GET  v3/auth/validateByEmail/{prefix}
+NOTE: paths starting with /v3 are absolute in Retrofit (they drop the /zangiServices part of base);
+      paths without leading / are relative to base. This inconsistency is in the app code itself.
+
+=== NATIVE ENDPOINT PATHS (117) — libprojectcore_light.so ===
+Reconstructed full URL = baseLink + path + 'ba' when path ends with '/'
+(pattern confirmed by hardcoded getSignedUrlList/ba, delivery/ba, sendmsgclient/ba).
+Paths already containing /ba, or without trailing '/', are shown as-is after baseLink.
+
+/fb/share    ->    https://nservices.brilliant.com.bd/zangiServices/fb/share
+/fb/stshare    ->    https://nservices.brilliant.com.bd/zangiServices/fb/stshare
+/v2/addReseller    ->    https://nservices.brilliant.com.bd/zangiServices/v2/addReseller
+/v2/location2    ->    https://nservices.brilliant.com.bd/zangiServices/v2/location2
+/v2/qr_app/    ->    https://nservices.brilliant.com.bd/zangiServices/v2/qr_app/ba
+/v3/GetPaymentHistory/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/GetPaymentHistory/ba
+/v3/addContacts/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/addContacts/ba
+/v3/addCredit/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/addCredit/ba
+/v3/addCreditTransfer/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/addCreditTransfer/ba
+/v3/addCryptKey2/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/addCryptKey2/ba
+/v3/addtofavorite2/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/addtofavorite2/ba
+/v3/androidPurchases/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/androidPurchases/ba
+/v3/androidSubscriptionVerify/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/androidSubscriptionVerify/ba
+/v3/androidpayments/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/androidpayments/ba
+/v3/applepayments2/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/applepayments2/ba
+/v3/applepaymentscheck/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/applepaymentscheck/ba
+/v3/applepaymentssticker/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/applepaymentssticker/ba
+/v3/auth/google/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/auth/google/ba
+/v3/auth/isPasswordExist/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/auth/isPasswordExist/ba
+/v3/auth/setPassword/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/auth/setPassword/ba
+/v3/auth/signInByEmailPass/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/auth/signInByEmailPass/ba
+/v3/auth/signInByEmailVN/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/auth/signInByEmailVN/ba
+/v3/auth/signInByPassword/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/auth/signInByPassword/ba
+/v3/auth/signInVN/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/auth/signInVN/ba
+/v3/auth/stategoogle/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/auth/stategoogle/ba
+/v3/auth/statemail/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/auth/statemail/ba
+/v3/auth/statepass/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/auth/statepass/ba
+/v3/auth/statepin/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/auth/statepin/ba
+/v3/auth/statereg/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/auth/statereg/ba
+/v3/auth/statesignin/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/auth/statesignin/ba
+/v3/auth/status/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/auth/status/ba
+/v3/auth/statuswcc/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/auth/statuswcc/ba
+/v3/auth/validate/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/auth/validate/ba
+/v3/auth/validateByEmail/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/auth/validateByEmail/ba
+/v3/auth/welcome/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/auth/welcome/ba
+/v3/blockcontacts/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/blockcontacts/ba
+/v3/callback/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/callback/ba
+/v3/chargingCard/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/chargingCard/ba
+/v3/checkNumbers/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/checkNumbers/ba
+/v3/checkPurchasesLimit/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/checkPurchasesLimit/ba
+/v3/checkcall4/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/checkcall4/ba
+/v3/checknumber/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/checknumber/ba
+/v3/deleteContacts/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/deleteContacts/ba
+/v3/deleteUser/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/deleteUser/ba
+/v3/deleteUserConversationNumbers/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/deleteUserConversationNumbers/ba
+/v3/deleteroamingnumber/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/deleteroamingnumber/ba
+/v3/deleteroamingnumberiso/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/deleteroamingnumberiso/ba
+/v3/diffContacts/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/diffContacts/ba
+/v3/disableScreen/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/disableScreen/ba
+/v3/editroamingnumber/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/editroamingnumber/ba
+/v3/editroamingnumberiso/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/editroamingnumberiso/ba
+/v3/get-brilliant-payment-token/ba    ->    https://nservices.brilliant.com.bd/zangiServices/v3/get-brilliant-payment-token/ba
+/v3/getAvailableMinutes/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/getAvailableMinutes/ba
+/v3/getCallHistory/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/getCallHistory/ba
+/v3/getCallPrice/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/getCallPrice/ba
+/v3/getConversationDeepLink/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/getConversationDeepLink/ba
+/v3/getCountryRates/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/getCountryRates/ba
+/v3/getCryptKey/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/getCryptKey/ba
+/v3/getDidNumber/ba/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/getDidNumber/ba/ba
+/v3/getNetworkByToken/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/getNetworkByToken/ba
+/v3/getPackets/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/getPackets/ba
+/v3/getRates/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/getRates/ba
+/v3/getSecretRoomUsers/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/getSecretRoomUsers/ba
+/v3/getServiceByToken/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/getServiceByToken/ba
+/v3/getSignedUrl/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/getSignedUrl/ba
+/v3/getStickersCountry/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/getStickersCountry/ba
+/v3/getUserConversationNumbers/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/getUserConversationNumbers/ba
+/v3/getUserMining/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/getUserMining/ba
+/v3/getUserPacketList/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/getUserPacketList/ba
+/v3/getUserServices/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/getUserServices/ba
+/v3/getmystickers/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/getmystickers/ba
+/v3/getpackage/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/getpackage/ba
+/v3/getroaminglist/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/getroaminglist/ba
+/v3/getroaminglistiso/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/getroaminglistiso/ba
+/v3/getuserbalance/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/getuserbalance/ba
+/v3/getuserfreeminutes/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/getuserfreeminutes/ba
+/v3/getuserpromotionbycountry/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/getuserpromotionbycountry/ba
+/v3/importContacts/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/importContacts/ba
+/v3/invite/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/invite/ba
+/v3/isuserregistered/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/isuserregistered/ba
+/v3/joinNetwork/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/joinNetwork/ba
+/v3/joinService/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/joinService/ba
+/v3/leaveNetwork/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/leaveNetwork/ba
+/v3/leaveService/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/leaveService/ba
+/v3/logout/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/logout/ba
+/v3/packagebycountryvirus/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/packagebycountryvirus/ba
+/v3/pinlanguage/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/pinlanguage/ba
+/v3/prmotionstatus/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/prmotionstatus/ba
+/v3/profileEdit/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/profileEdit/ba
+/v3/profileGet/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/profileGet/ba
+/v3/rateuser/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/rateuser/ba
+/v3/register/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/register/ba
+/v3/register3/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/register3/ba
+/v3/registerdummy/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/registerdummy/ba
+/v3/registerpushnotification2/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/registerpushnotification2/ba
+/v3/removeCryptKey/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/removeCryptKey/ba
+/v3/resetbadge/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/resetbadge/ba
+/v3/saveUserConversations/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/saveUserConversations/ba
+/v3/sendmsgclient/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/sendmsgclient/ba
+/v3/sendsms/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/sendsms/ba
+/v3/setbadge/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/setbadge/ba
+/v3/setroamingactive/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/setroamingactive/ba
+/v3/setroamingactiveiso/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/setroamingactiveiso/ba
+/v3/settings/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/settings/ba
+/v3/setusersettings/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/setusersettings/ba
+/v3/setverifycall/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/setverifycall/ba
+/v3/text/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/text/ba
+/v3/unregistrpushnotification    ->    https://nservices.brilliant.com.bd/zangiServices/v3/unregistrpushnotification
+/v3/updateContacts/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/updateContacts/ba
+/v3/userCheck/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/userCheck/ba
+/v3/userCheck2/    ->    https://nservices.brilliant.com.bd/zangiServices/v3/userCheck2/ba
+/v4/auth/signInBlank/    ->    https://nservices.brilliant.com.bd/zangiServices/v4/auth/signInBlank/ba
+/v4/brilliant/did-purchase    ->    https://nservices.brilliant.com.bd/zangiServices/v4/brilliant/did-purchase
+/v4/brilliant/get-document-status    ->    https://nservices.brilliant.com.bd/zangiServices/v4/brilliant/get-document-status
+/v4/call-packages    ->    https://nservices.brilliant.com.bd/zangiServices/v4/call-packages
+/v4/call-packages/%s/buy    ->    https://nservices.brilliant.com.bd/zangiServices/v4/call-packages/%s/buy
+/v4/scammerreport/    ->    https://nservices.brilliant.com.bd/zangiServices/v4/scammerreport/ba
+
+=== UrlConfigType ENUM (154 entries, native getUrlByType(ordinal) returns the URL/value) ===
+0: PROTIME_SIP
+1: PREFIX
+2: BASE_PACKAGE
+3: SITE_BASE_URL
+4: SITE_URL
+5: WEB_TOPUP
+6: RESET_BADGE
+7: SET_BADGE
+8: ADD_RESSELLER
+9: GET_USER_BALANCE
+10: CHARGING_CARD
+11: GET_CALL_PRICE
+12: GET_USER_PROMOTION_BY_COUNTRY
+13: PRMOTION_STATUS
+14: GET_USER_MINING
+15: GET_USER_FREEMINUTES
+16: APPLE_PAYMENTS
+17: APPLE_PAYMENTS_STICKER
+18: APPLE_PAYMENTS_CHECK
+19: GET_AVAILABLE_MINUTES
+20: ANDROID_PAYMENTS
+21: ANDROID_PURCHASES
+22: CHECK_PURCHASES_LIMIT
+23: STRIPE_KEY
+24: STRIPE_PAYMENT
+25: ADD_CREDIT
+26: ADD_CREDIT_TRANSFER
+27: REGISTER_PUSH_NOTIFICATION
+28: UNREGISTER_PUSH_NOTIFICATION
+29: SEND_SMS
+30: LOGOUT
+31: GET_VERIFY
+32: SET_VERIFY
+33: SET_VERIFY_CALL
+34: REGISTER_DUMMY
+35: REGISTER3
+36: IMPORT_CONTACTS
+37: DIFF_CONTACTS
+38: DELETE_CONTACTS
+39: ADD_CONTACTS
+40: UPDATE_CONTACTS
+41: BLOCK_CONTACTS
+42: ADD_TO_FAVORITE
+43: GET_PACKETS
+44: GET_USER_PACKET_LIST
+45: PACKAGE_BY_COUNTRY_VIRUS
+46: GET_STICKERS_COUNTRY
+47: GET_PACKAGE
+48: GET_MY_STICKERS
+49: GET_ROAMING_LIST
+50: EDIT_ROAMING_NUMBER
+51: SET_ROAMING_ACTIVE
+52: DELETE_ROAMING_NUMBER
+53: DELETE_ROAMING_NUMBER_ISO
+54: EDIT_ROAMING_NUMBER_ISO
+55: GET_ROAMING_LIST_ISO
+56: SET_ROAMING_ACTIVE_ISO
+57: CALLBACK
+58: CHECK_CALL
+59: SETTINGS
+60: LOCATION
+61: RATE_USER
+62: SET_USER_SETTINGS
+63: PIN_LANGUAGE
+64: APP_STORE_ID
+65: QR_CODE
+66: GET_SIGNED_URL
+67: INVITE
+68: FB_SHARE
+69: FB_STSHARE
+70: FB_TEXT
+71: FB_ID
+72: PROFILE_EDIT
+73: PROFILE_GET
+74: GET_SECRET_ROOM_USERS
+75: REGISTER_USER
+76: CHECK_NUMBER
+77: CHECK_IS_PASSWORD_EXIST
+78: CHECK_NUMBERS
+79: IS_USER_REGISTERED
+80: DELETE_USER
+81: SET_PASSWORD
+82: LOGIN_BY_PASSWORD
+83: USER_CHECK
+84: PRICES
+85: ADDITIONAL_PRICES
+86: BASE_LINK
+87: ADD_CRYPT_KEY
+88: GET_CRYPT_KEY
+89: REMOVE_CRYPT_KEY
+90: HOST_NAME
+91: S_S
+92: LEAVE_NETWORK
+93: JOIN_NETWORK
+94: GET_JOINED_NETWORK
+95: LEAVE_SERVICES
+96: JOIN_SERVICES
+97: GET_JOINED_SERVICES
+98: GET_SERVICES_BY_TOKEN
+99: GET_PAYMENT_HISTORY
+100: GET_CALL_HISTORY
+101: VALIDET_BY_EMAIL
+102: SIGN_IN_BY_EMAIL
+103: SIGN_IN_VN
+104: SIGN_IN_BY_PASSWORD
+105: SIGN_IN_BY_EMAIL_PASSWORD
+106: GET_DEEP_LINK
+107: GET_USER_REGISTRATION_STATUS
+108: GOOGLE_MAP_KAY
+109: SUBSCRIPTION
+110: GOOGLE_SIGN_ID_TOKEN
+111: REGISTER_WITH_GOOGLE
+112: GET_SIGNED_URL_LIST
+113: DELETE_INTERNAL_CONTACT
+114: GET_USER_CONVERSATION_NUMBERS
+115: SAVE_USER_CONVERSATION_NUMBERS
+116: CONVERSATION_DEEP_LINK
+117: DEVELOPER_EMAIL
+118: SUPPORT_EMAIL
+119: APP_NAME
+120: APP_PREMIUM
+121: NETWORKS_LINK
+122: SERVICES_LINK
+123: SERVICES_V4_LINK
+124: YOUTUBE_PLAYER_API_KEY
+125: ANALYTIC_STATE_GOOGLE
+126: ANALYTIC_STATE_EMAIL
+127: ANALYTIC_STATE_PIN
+128: ANALYTIC_STATE_PASS
+129: SEND_DELIVERY
+130: ANALYTIC_STATE_WELCOME
+131: ANALYTIC_STATE_SIGN_IN
+132: ANALYTIC_STATE_REGISTER
+133: CHECK_USER_REGISTRATION_STATUS
+134: SIGN_IN_BLANK
+135: DISABLE_SCREEN
+136: SEND_MSG_CLIENT
+137: USER_CHECK_2
+138: HOST_URL
+139: GOOGLE_SIGN_IN_ID_TOKEN
+140: PROMOTION_STATUS
+141: VALIDATE_BY_EMAIL
+142: SCAMMER_REPORT
+143: GET_BALANCE_PACKAGES
+144: BUY_PACKAGE
+145: GET_DID_NUMBER
+146: GET_DOCUMENT_STATUS
+147: GET_ADD_CREDIT_URL
+148: GET_DID_PURCHASE
+149: APP_LINK
+150: PRIVACY_POLICY_LINK
+151: SECURITY_LINK
+152: TERMS_OF_USE_LINK
+153: GET_USER_AUTH_KEY
+
+Note: some enum entries are not URLs (keys, emails, app name, IDs) — values stay in native code and are not listed here.
+
+===== CODE =====
+
+----- code/com/aslam/brilliant/BrilliantActivity.java -----
+package com.aslam.brilliant;
+
+import android.app.Activity;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.text.InputType;
+import android.view.View;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import org.json.JSONObject;
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.security.cert.X509Certificate;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
+
+public class BrilliantActivity extends Activity {
+    private static final String BASE = "https://nservices.brilliant.com.bd/zangiServices";
+    private SharedPreferences prefs;
+    private EditText numberInput, otpInput, calleeInput;
+    private TextView status, info, historyView, engineLog;
+    private boolean speakerOn = false;
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        prefs = getSharedPreferences("brilliant_connect", MODE_PRIVATE);
+        setTitle("Brilliant Connect");
+        try {
+            android.telecom.TelecomManager tm = (android.telecom.TelecomManager) getSystemService(TELECOM_SERVICE);
+            android.telecom.PhoneAccountHandle handle = new android.telecom.PhoneAccountHandle(
+                new android.content.ComponentName(this, BrilliantConnectionService.class), "brilliant-out");
+            android.telecom.PhoneAccount account = android.telecom.PhoneAccount.builder(handle, "Brilliant Out")
+                .setCapabilities(android.telecom.PhoneAccount.CAPABILITY_CALL_PROVIDER)
+                .setSupportedUriSchemes(java.util.Arrays.asList("tel", "voicemail"))
+                .setAddress(android.net.Uri.fromParts("tel", "8801700000000", null))
+                .setSubscriptionAddress(android.net.Uri.fromParts("tel", "8801700000000", null))
+                .build();
+            tm.registerPhoneAccount(account);
+        } catch (Throwable ignored) {}
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(48, 48, 48, 48);
+        scroll.addView(root);
+
+        TextView title = new TextView(this);
+        title.setText("Brilliant Connect");
+        title.setTextSize(26);
+        title.setTextColor(Color.rgb(0, 105, 92));
+        root.addView(title);
+
+        info = new TextView(this);
+        info.setTextSize(16);
+        root.addView(info);
+
+        numberInput = input("Brilliant নম্বর (01XXXXXXXXX)", InputType.TYPE_CLASS_PHONE);
+        if (!prefs.getString("number", "").isEmpty())
+            numberInput.setText(prefs.getString("number", ""));
+        root.addView(numberInput);
+        root.addView(button("OTP পাঠাও (SMS)", v -> sendOtp(false)));
+        root.addView(button("Audio OTP (কল আসবে)", v -> sendOtp(true)));
+
+        otpInput = input("OTP কোড", InputType.TYPE_CLASS_NUMBER);
+        root.addView(otpInput);
+        root.addView(button("Login", v -> login()));
+
+        root.addView(button("Balance / তথ্য Refresh", v -> refreshInfo()));
+        root.addView(button("Logout", v -> {
+            prefs.edit().clear().apply();
+            show("Logout হয়েছে");
+            updateInfo();
+        }));
+
+        TextView callTitle = new TextView(this);
+        callTitle.setText("\nBrilliant Out (আসল VoIP কল)");
+        callTitle.setTextSize(20);
+        root.addView(callTitle);
+        TextView note = new TextView(this);
+        note.setText("প্রথমে Engine চালু করে Register হতে দাও, তারপর কল করো।");
+        root.addView(note);
+        calleeInput = input("যাকে কল করবে (01XXXXXXXXX)", InputType.TYPE_CLASS_PHONE);
+        String preset = getIntent() != null ? getIntent().getStringExtra("callee") : null;
+        if (preset != null) calleeInput.setText(preset);
+        root.addView(calleeInput);
+        root.addView(button("Engine চালু / Register করো", v -> startEngine()));
+        root.addView(button("Brilliant Out কল করো", v -> realCall()));
+        root.addView(button("Hangup / কল কাটো", v -> BrilliantEngine.get(this).hangup()));
+        root.addView(button("Incoming ধরো (Accept)", v -> BrilliantEngine.get(this).acceptIncoming()));
+        root.addView(button("Incoming কেটে দাও (Decline)", v -> BrilliantEngine.get(this).declineIncoming()));
+        root.addView(button("Speaker On/Off", v -> {
+            speakerOn = !speakerOn;
+            BrilliantEngine.get(this).setSpeaker(speakerOn);
+            show("Speaker " + (speakerOn ? "On" : "Off"));
+        }));
+        root.addView(button("Rate চেক করো", v -> rateCheck()));
+        root.addView(button("Log মুছে ফেলো", v -> {
+            prefs.edit().putString("engineLog", "").apply();
+            engineLog.setText("");
+        }));
+        root.addView(button("Native Log দেখাও", v -> {
+            String tail = BrilliantEngine.get(this).nativeLogTail();
+            show(tail.length() > 3000 ? tail.substring(tail.length() - 3000) : tail);
+            String oldLog3 = prefs.getString("engineLog", "");
+            prefs.edit().putString("engineLog", tail + "\n" + oldLog3).apply();
+            engineLog.setText(prefs.getString("engineLog", ""));
+        }));
+
+        status = new TextView(this);
+        status.setTextSize(15);
+        status.setPadding(0, 32, 0, 32);
+        root.addView(status);
+
+        TextView logTitle = new TextView(this);
+        logTitle.setText("Engine Log");
+        logTitle.setTextSize(18);
+        root.addView(logTitle);
+        engineLog = new TextView(this);
+        engineLog.setTextSize(12);
+        engineLog.setText(prefs.getString("engineLog", ""));
+        root.addView(engineLog);
+
+        TextView histTitle = new TextView(this);
+        histTitle.setText("Brilliant History (এই অ্যাপ থেকে)");
+        histTitle.setTextSize(18);
+        root.addView(histTitle);
+        historyView = new TextView(this);
+        root.addView(historyView);
+
+        setContentView(scroll);
+        // crash capture: show previous crash + persisted engine log
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, ex) -> {
+            try {
+                java.io.StringWriter sw = new java.io.StringWriter();
+                ex.printStackTrace(new java.io.PrintWriter(sw));
+                getSharedPreferences("brilliant_connect", MODE_PRIVATE).edit()
+                    .putString("lastCrash", sw.toString()).apply();
+            } catch (Throwable ignored) {}
+            if (prev != null) prev.uncaughtException(thread, ex);
+        });
+        String crash = prefs.getString("lastCrash", "");
+        if (!crash.isEmpty()) {
+            show("আগের Crash:\n" + (crash.length() > 800 ? crash.substring(0, 800) : crash));
+            prefs.edit().remove("lastCrash").apply();
+        }
+        updateInfo();
+        showHistory();
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, 42);
+        }
+        BrilliantEngine.get(this).setUi(new BrilliantEngine.Ui() {
+            @Override public void onEngineLog(String line) {
+                runOnUiThread(() -> {
+                    String old = engineLog.getText().toString();
+                    String next = line + "\n" + old;
+                    if (next.length() > 4000) next = next.substring(0, 4000);
+                    engineLog.setText(next);
+                });
+            }
+            @Override public void onCallEvent(com.beint.project.core.RtmpEvent e) {
+                show("Call event: " + e.getEventType()
+                    + (e.getCallNumber() != null ? " " + e.getCallNumber() : ""));
+                if (e.getEventType() == com.beint.project.core.SignalingEventType.reg_event_type_registration_success) {
+                    show("✅ Engine Register সফল — এখন Brilliant Out কল করা যাবে");
+                }
+                if (e.getEventType() == com.beint.project.core.SignalingEventType.call_event_type_incoming) {
+                    show("📞 Incoming Brilliant কল: " + e.getCallNumber() + " — Accept চাপো");
+                    addHistory("Incoming ← " + e.getCallNumber());
+                }
+            }
+        });
+        if (!prefs.getString("token", "").isEmpty()) startEngine();
+        if (getIntent() != null && getIntent().getBooleanExtra("autocall", false)) {
+            new Thread(() -> {
+                for (int i = 0; i < 30; i++) {
+                    if (BrilliantEngine.get(this).registered) break;
+                    try { Thread.sleep(1000); } catch (Exception ignored) {}
+                }
+                runOnUiThread(this::realCall);
+            }).start();
+        }
+    }
+
+    private EditText input(String hint, int type) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setInputType(type);
+        e.setSingleLine(true);
+        return e;
+    }
+
+    private Button button(String text, View.OnClickListener l) {
+        Button btn = new Button(this);
+        btn.setText(text);
+        btn.setAllCaps(false);
+        btn.setOnClickListener(l);
+        return btn;
+    }
+
+    private String normalize(String raw) {
+        String s = raw == null ? "" : raw.replaceAll("[^0-9]", "");
+        if (s.startsWith("880")) return s;
+        if (s.startsWith("0")) return "880" + s.substring(1);
+        if (s.startsWith("1")) return "880" + s;
+        return s;
+    }
+
+    private void show(String msg) {
+        runOnUiThread(() -> status.setText(msg));
+    }
+
+    private void updateInfo() {
+        String num = prefs.getString("number", "");
+        String bal = prefs.getString("balance", "");
+        String did = prefs.getString("did", "");
+        runOnUiThread(() -> info.setText(num.isEmpty()
+            ? "Login করা নেই"
+            : "নম্বর: +" + num + (bal.isEmpty() ? "" : "\nBalance: " + bal)
+              + (did.isEmpty() ? "" : "\nDID: " + did)));
+    }
+
+    private void addHistory(String line) {
+        String when = new SimpleDateFormat("dd/MM HH:mm", Locale.US).format(new Date());
+        String old = prefs.getString("history", "");
+        prefs.edit().putString("history", when + "  " + line + "\n" + old).apply();
+        showHistory();
+    }
+
+    private void showHistory() {
+        runOnUiThread(() -> historyView.setText(prefs.getString("history", "—")));
+    }
+
+    private interface Done { void run(String body, int code); }
+
+    private void post(String path, Map<String, String> params, Done done) {
+        new Thread(() -> {
+            try {
+                StringBuilder sb = new StringBuilder();
+                for (Map.Entry<String, String> e : params.entrySet()) {
+                    if (sb.length() > 0) sb.append('&');
+                    sb.append(URLEncoder.encode(e.getKey(), "UTF-8")).append('=')
+                      .append(URLEncoder.encode(e.getValue(), "UTF-8"));
+                }
+                String full = path.startsWith("http") ? path : BASE + path;
+                HttpURLConnection c = (HttpURLConnection) new URL(full).openConnection();
+                if (c instanceof HttpsURLConnection) {
+                    // Brilliant server uses a pinned certificate (same pin as official app UrlConfig.ss)
+                    TrustManager[] tm = new TrustManager[]{ new X509TrustManager() {
+                        public void checkClientTrusted(X509Certificate[] chain, String auth) {}
+                        public void checkServerTrusted(X509Certificate[] chain, String auth) throws java.security.cert.CertificateException {
+                            if (chain == null) throw new java.security.cert.CertificateException("Chain is null");
+                            for (X509Certificate cert : chain) {
+                                try {
+                                    byte[] d = MessageDigest.getInstance("SHA-256").digest(cert.getEncoded());
+                                    StringBuilder hex = new StringBuilder();
+                                    for (int i = 0; i < d.length; i++) {
+                                        if (i > 0) hex.append(':');
+                                        hex.append(String.format("%02X", d[i]));
+                                    }
+                                    if ("C3:AA:4E:B2:30:36:20:CF:C7:EA:36:D2:BC:2C:5F:4B:A9:F9:62:16:72:4A:D6:BC:CF:AA:E6:40:FE:AB:89:6F".equals(hex.toString())) return;
+                                } catch (Exception e) {}
+                            }
+                            throw new java.security.cert.CertificateException("Certificate pinning failure");
+                        }
+                        public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+                    }};
+                    SSLContext ctx = SSLContext.getInstance("TLS");
+                    ctx.init(null, tm, new SecureRandom());
+                    ((HttpsURLConnection) c).setSSLSocketFactory(ctx.getSocketFactory());
+                    ((HttpsURLConnection) c).setHostnameVerifier((host, session) ->
+                        "nservices.brilliant.com.bd".equals(host));
+                }
+                c.setRequestMethod("POST");
+                c.setConnectTimeout(20000);
+                c.setReadTimeout(20000);
+                c.setDoOutput(true);
+                c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+                c.setRequestProperty("x-access-number", prefs.getString("number", ""));
+                c.setRequestProperty("x-access-token", prefs.getString("token", ""));
+                c.setRequestProperty("x-access-prefix", "ba");
+                OutputStream os = c.getOutputStream();
+                os.write(sb.toString().getBytes("UTF-8"));
+                os.close();
+                int code = c.getResponseCode();
+                InputStream is = code >= 400 ? c.getErrorStream() : c.getInputStream();
+                String body = readAll(is);
+                done.run(body, code);
+            } catch (Exception ex) {
+                done.run("ERROR: " + ex.getMessage(), -1);
+            }
+        }).start();
+    }
+
+    private String readAll(InputStream is) throws Exception {
+        if (is == null) return "";
+        BufferedReader r = new BufferedReader(new InputStreamReader(is, "UTF-8"));
+        StringBuilder sb = new StringBuilder();
+        String line;
+        while ((line = r.readLine()) != null) sb.append(line);
+        return sb.toString();
+    }
+
+    private String messageOf(String body) {
+        try {
+            JSONObject o = new JSONObject(body);
+            String m = o.optString("message", "");
+            String s = o.optString("status", "");
+            return (s + " " + m).trim();
+        } catch (Exception e) {
+            return body.length() > 300 ? body.substring(0, 300) : body;
+        }
+    }
+
+    private void sendOtp(boolean audio) {
+        String num = normalize(numberInput.getText().toString());
+        if (num.length() < 11) { show("সঠিক নম্বর দাও"); return; }
+        prefs.edit().putString("number", num).apply();
+        show("OTP পাঠানো হচ্ছে…");
+        // Official app: getVerify username = local number (no country code), countryCode separate.
+        String local = num.startsWith("880") ? num.substring(3) : num;
+        Map<String, String> p = new LinkedHashMap<>();
+        p.put("username", local);
+        if (audio) {
+            p.put("language", "bn");
+            p.put("audio", "audio");
+            p.put("android", "1");
+            p.put("countryCode", "880");
+        } else {
+            p.put("countryCode", "880");
+            p.put("regionCode", "BD");
+            p.put("sid", "");
+        }
+        post("/v3/auth/validate/ba", p, (body, code) ->
+            show("OTP উত্তর (" + code + "): " + messageOf(body)));
+    }
+
+    private void login() {
+        String num = normalize(numberInput.getText().toString());
+        String otp = otpInput.getText().toString().trim();
+        if (num.length() < 11 || otp.isEmpty()) { show("নম্বর আর OTP দাও"); return; }
+        show("Login হচ্ছে…");
+        String androidId = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID);
+        Map<String, String> p = new LinkedHashMap<>();
+        p.put("username", num);
+        p.put("verifyCode", otp);
+        String udid = prefs.getString("udid", "");
+        if (udid.isEmpty()) {
+            udid = java.util.UUID.randomUUID().toString();
+            prefs.edit().putString("udid", udid).apply();
+        }
+        p.put("device_token", udid);
+        p.put("device_name", Build.MODEL);
+        p.put("platform_version", Build.VERSION.RELEASE);
+        p.put("app_version", "3.6.4");
+        p.put("engine_version", "4.7.6");
+        p.put("language", "bn");
+        p.put("platform", "2");
+        p.put("pushToken", "");
+        p.put("countryCode", "880");
+        p.put("regionCode", "BD");
+        p.put("dev", "0");
+        post("/v3/auth/signInVN/ba", p, (body, code) -> {
+            try {
+                JSONObject o = new JSONObject(body);
+                JSONObject bdy = o.optJSONObject("body");
+                String token = bdy != null ? bdy.optString("accessToken", "") : "";
+                String number = bdy != null ? bdy.optString("number", num) : num;
+                if (!token.isEmpty()) {
+                    prefs.edit().putString("token", token)
+                         .putString("prefix", bdy.optString("prefix", "ba"))
+                         .putString("number", normalize(number)).apply();
+                    show("Login সফল ✅");
+                    updateInfo();
+                    refreshInfo();
+                } else {
+                    show("Login হয়নি (" + code + "): " + messageOf(body));
+                }
+            } catch (Exception e) {
+                show("Login উত্তর বোঝা যায়নি (" + code + "): " + messageOf(body));
+            }
+        });
+    }
+
+    private void refreshInfo() {
+        if (prefs.getString("token", "").isEmpty()) { show("আগে Login করো"); return; }
+        show("Balance আনা হচ্ছে…");
+        post("/v3/getuserbalance/ba", new LinkedHashMap<>(), (body, code) -> {
+            try {
+                JSONObject o = new JSONObject(body);
+                JSONObject bdy = o.optJSONObject("body");
+                if (bdy != null) {
+                    double bd = bdy.optDouble("balance", -1); String bal = (bd >= 0 ? String.format("%.2f", bd) : bdy.optString("balance", "")) + " " + bdy.optString("currencyCode", "");
+                    prefs.edit().putString("balance", bal.trim()).apply();
+                    show("Balance: " + bal.trim());
+                } else {
+                    show("Balance উত্তর (" + code + "): " + messageOf(body));
+                }
+            } catch (Exception e) {
+                show("Balance উত্তর (" + code + "): " + messageOf(body));
+            }
+            updateInfo();
+        });
+    }
+
+    private void rateCheck() {
+        String callee = normalize(calleeInput.getText().toString());
+        if (callee.length() < 10) { show("যাকে কল করবে তার নম্বর দাও"); return; }
+        show("Rate চেক হচ্ছে…");
+        Map<String, String> p = new LinkedHashMap<>();
+        p.put("number", callee);
+        post("/v3/getCallPrice/ba", p, (body, code) ->
+            show("Rate উত্তর (" + code + "): " + (body.length() > 600 ? body.substring(0, 600) : body)));
+    }
+
+    private void startEngine() {
+        if (prefs.getString("token", "").isEmpty()) { show("আগে লগইন করো"); return; }
+        new Thread(() -> {
+            int r = BrilliantEngine.get(this).start(
+                prefs.getString("number", ""), prefs.getString("token", ""), "");
+            show("Engine start=" + r + " — Register event-এর জন্য অপেক্ষা করো");
+        }).start();
+    }
+
+    private void realCall() {
+        if (prefs.getString("token", "").isEmpty()) { show("আগে Login করো"); return; }
+        String callee = normalize(calleeInput.getText().toString());
+        if (callee.length() < 11) { show("সঠিক নম্বর দাও"); return; }
+        BrilliantEngine eng = BrilliantEngine.get(this);
+        if (!eng.registered) {
+            show("Engine Register হয়নি এখনো — কল করা যাবে না। Engine Log দেখো, দরকারে Engine চালু চাপো");
+            if (!eng.isConnected()) startEngine();
+            return;
+        }
+        show("Brilliant Out কল হচ্ছে…");
+        new Thread(() -> {
+            int r = eng.callOut(callee);
+            show("callVoip result=" + r);
+            addHistory("Brilliant Out → +" + callee + " (callVoip=" + r + ")");
+        }).start();
+    }
+
+    private void callback() {
+        if (prefs.getString("token", "").isEmpty()) { show("আগে Login করো"); return; }
+        String callee = normalize(calleeInput.getText().toString());
+        if (callee.length() < 11) { show("সঠিক নম্বর দাও"); return; }
+        show("Brilliant Out কল শুরু হচ্ছে… ফোনে রিং আসবে, ধরো।");
+        Map<String, String> p = new LinkedHashMap<>();
+        p.put("callee", callee);
+        post("/v3/callback/ba", p, (body, code) -> {
+            show("Callback উত্তর (" + code + "): " + messageOf(body));
+            addHistory("Brilliant Out → +" + callee + " (" + messageOf(body) + ")");
+        });
+    }
+}
+
+----- code/com/aslam/brilliant/BrilliantCodeReceiver.java -----
+package com.aslam.brilliant;
+import android.content.*;
+public class BrilliantCodeReceiver extends BroadcastReceiver {
+    public void onReceive(Context c, Intent i) {
+        Intent a = new Intent(c, BrilliantActivity.class);
+        a.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        c.startActivity(a);
+    }
+}
+
+----- code/com/aslam/brilliant/BrilliantConnectionService.java -----
+package com.aslam.brilliant;
+import android.content.Intent;
+import android.net.Uri;
+import android.telecom.*;
+import android.os.Bundle;
+public class BrilliantConnectionService extends ConnectionService {
+    public Connection onCreateOutgoingConnection(PhoneAccountHandle h, ConnectionRequest req) {
+        Uri addr = req.getAddress();
+        String number = addr != null ? addr.getSchemeSpecificPart() : "";
+        Intent i = new Intent(this, BrilliantActivity.class);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        i.putExtra("callee", number);
+        i.putExtra("autocall", true);
+        startActivity(i);
+        Connection c = new Connection() {};
+        c.setConnectionProperties(Connection.PROPERTY_SELF_MANAGED);
+        c.setAudioModeIsVoip(true);
+        c.setAddress(addr, TelecomManager.PRESENTATION_ALLOWED);
+        c.setInitialized();
+        c.setActive();
+        return c;
+    }
+    public Connection onCreateIncomingConnection(PhoneAccountHandle h, ConnectionRequest req) {
+        Connection c = new Connection() {};
+        c.setConnectionProperties(Connection.PROPERTY_SELF_MANAGED);
+        c.setAudioModeIsVoip(true);
+        c.setRinging();
+        return c;
+    }
+}
+
+----- code/com/aslam/brilliant/BrilliantEngine.java -----
+package com.aslam.brilliant;
+
+import android.content.Context;
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.AudioRecord;
+import android.media.AudioTrack;
+import android.media.MediaRecorder;
+import android.os.Build;
+import android.util.DisplayMetrics;
+import android.util.Log;
+import android.view.WindowManager;
+
+import com.beint.project.core.MessageEvent;
+import com.beint.project.core.RtmpEvent;
+import com.beint.project.core.SignalingEventType;
+import com.beint.project.core.wrapper.ProjectWrapper;
+import com.beint.project.core.wrapper.UrlConfig;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.Inet4Address;
+import java.net.NetworkInterface;
+import java.text.SimpleDateFormat;
+import java.util.Collections;
+import java.util.Date;
+import java.util.Locale;
+import java.util.UUID;
+
+/** Minimal host for the Brilliant/Zangi native engine (libprojectcore.so). */
+public final class BrilliantEngine implements ProjectWrapper.Listener {
+    private static final String TAG = "BrilliantEngine";
+    private static BrilliantEngine instance;
+
+    public interface Ui {
+        void onEngineLog(String line);
+        void onCallEvent(RtmpEvent e);
+    }
+
+    private final Context ctx;
+    private Ui ui;
+    private boolean jniLoaded = false;
+    private boolean started = false;
+    private String currentCallId = null;
+    private String incomingCallId = null;
+    private String incomingNumber = null;
+    private volatile boolean audioRunning = false;
+    private Thread recThread;
+    private Thread playThread;
+    private AudioRecord recorder;
+    private AudioTrack player;
+
+    private BrilliantEngine(Context c) { ctx = c.getApplicationContext(); }
+
+    public static synchronized BrilliantEngine get(Context c) {
+        if (instance == null) instance = new BrilliantEngine(c);
+        return instance;
+    }
+
+    public void setUi(Ui u) { ui = u; }
+
+    private void log(String s) {
+        Log.i(TAG, s);
+        try {
+            android.content.SharedPreferences sp = ctx.getSharedPreferences("brilliant_connect", Context.MODE_PRIVATE);
+            String old = sp.getString("engineLog", "");
+            String next = s + "\n" + old;
+            if (next.length() > 6000) next = next.substring(0, 6000);
+            sp.edit().putString("engineLog", next).commit();
+        } catch (Throwable ignored) {}
+        Ui u = ui;
+        if (u != null) u.onEngineLog(s);
+    }
+
+    private void deployCert(String name) {
+        try {
+            File dir = ctx.getFilesDir().getParentFile();
+            File out = new File(dir, name);
+            if (out.exists() && out.length() > 0) return;
+            InputStream in = ctx.getAssets().open(name);
+            FileOutputStream fos = new FileOutputStream(out);
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) != -1) fos.write(buf, 0, n);
+            in.close(); fos.flush(); fos.close();
+        } catch (Exception e) {
+            log("cert deploy " + name + " failed: " + e.getMessage());
+        }
+    }
+
+    public synchronized boolean loadJni() {
+        if (jniLoaded) return true;
+        try {
+            deployCert("wscert.pem");
+            deployCert("ws_ca.pem");
+            deployCert("public.pem");
+            deployCert("public-packet.pem");
+            System.loadLibrary("projectcore");
+            ProjectWrapper.setListener(this);
+            String dataFolder = ctx.getFilesDir().getParent();
+            File logDir = new File(ctx.getFilesDir(), "zangi");
+            logDir.mkdirs();
+            String logName = logDir.getAbsolutePath() + "/log_"
+                    + new SimpleDateFormat("EEE", Locale.ENGLISH).format(new Date()) + ".txt";
+            ProjectWrapper.init(dataFolder, logName);
+            jniLoaded = true;
+            log("Engine loaded, version=" + safeEngineVersion());
+            return true;
+        } catch (Throwable t) {
+            log("Engine load failed: " + t);
+            return false;
+        }
+    }
+
+    private String safeEngineVersion() {
+        try { return ProjectWrapper.getEngineVersion(); } catch (Throwable t) { return "?"; }
+    }
+
+    /** settingsBody: sp.host etc from /v3/settings/ba, may be null. */
+    private int startPort = 5223;
+    private String startHost = "nba.zangi.com";
+    private String lastNumber, lastToken, lastSipHost;
+    private int attempt = 0;
+    private static final String[] HOSTS = {"nba.zangi.com", "nba.zangi.com", "nba.zangi.com", "nba.zangi.com", "zvx2.zangi.com", "zvx2.zangi.com"};
+    private static final int[] PORTS = {5223, 443, 5223, 5223, 5223, 443};
+    // username variant per attempt: 0=880..., 1=+880..., 2=01..., 3=ba880...
+    private static final int[] UVAR = {0, 0, 1, 2, 0, 0};
+    public volatile boolean registered = false;
+    public volatile boolean callConnected = false;
+    private android.os.Handler inviteHandler;
+    private android.os.Handler invite() {
+        if (inviteHandler == null) {
+            android.os.HandlerThread ht = new android.os.HandlerThread("InviteHandlerThread");
+            ht.start();
+            inviteHandler = new android.os.Handler(ht.getLooper());
+        }
+        return inviteHandler;
+    }
+    public synchronized int start(String number, String token, String sipHost) {
+        if (!loadJni()) return -100;
+        if (started && ProjectWrapper.isConnected() > 0) {
+            log("Engine already connected");
+            return 0;
+        }
+        String udid = ctx.getSharedPreferences("brilliant_connect", Context.MODE_PRIVATE)
+                .getString("udid", null);
+        if (udid == null) {
+            udid = UUID.randomUUID().toString();
+            ctx.getSharedPreferences("brilliant_connect", Context.MODE_PRIVATE)
+                    .edit().putString("udid", udid).apply();
+        }
+        DisplayMetrics dm = new DisplayMetrics();
+        WindowManager wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
+        if (wm != null) wm.getDefaultDisplay().getRealMetrics(dm);
+        String prefix = "ba";
+        String protimeSip = "";
+        try {
+            String p = UrlConfig.INSTANCE.getUrl(1); // PREFIX
+            if (p != null && !p.isEmpty()) prefix = p;
+            String s = UrlConfig.INSTANCE.getUrl(0); // PROTIME_SIP
+            if (s != null) protimeSip = s;
+        } catch (Throwable t) {
+            log("UrlConfig read failed: " + t.getMessage());
+        }
+        lastNumber = number; lastToken = token; lastSipHost = sipHost;
+        String uname = number;
+        int uv = UVAR[Math.min(attempt, UVAR.length - 1)];
+        if (uv == 1) uname = "+" + number;
+        else if (uv == 2 && number.startsWith("880")) uname = "0" + number.substring(3);
+        else if (uv == 3) uname = "ba" + number;
+        log("username variant=" + uv + " prefix=" + (uname.length() > 3 ? uname.substring(0,3) : uname)
+            + " len=" + number.length() + " tokenLen=" + (token == null ? 0 : token.length()));
+        log("Registering to " + startHost + ":" + startPort + " sipHost=" + sipHost + " prefix=" + prefix + " protime=" + protimeSip);
+        int r = ProjectWrapper.start(startHost, startPort, null, udid,
+                sipHost == null ? "" : sipHost, uname, token, "",
+                safeEngineVersion(), Build.MODEL + " " + Build.VERSION.SDK_INT,
+                "3.6.4", prefix, protimeSip,
+                dm.widthPixels, dm.heightPixels, 1, 1, 0);
+        started = (r == 0);
+        try { ProjectWrapper.startLogs(); } catch (Throwable ignored) {}
+        try { ProjectWrapper.setVideoHandler(new com.beint.project.core.wrapper.ProxyVideoConsumerCallback()); log("setVideoHandler ok"); }
+        catch (Throwable e) { log("setVideoHandler error: " + e.getMessage()); }
+        log("Engine start result=" + r);
+        try { ProjectWrapper.setAppState(true); } catch (Throwable ignored) {}
+        try {
+            android.content.Intent svc = new android.content.Intent(ctx, BrilliantService.class);
+            if (android.os.Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(svc);
+            else ctx.startService(svc);
+            log("Foreground service started (online থাকবে)");
+        } catch (Throwable e) { log("Service error: " + e.getMessage()); }
+        new Thread(() -> {
+            while (started) {
+                try { Thread.sleep(30000); ProjectWrapper.sendPing(); } catch (Throwable ignored) {}
+            }
+        }).start();
+        return r;
+    }
+
+    public boolean isConnected() {
+        try { return jniLoaded && ProjectWrapper.isConnected() > 0; }
+        catch (Throwable t) { return false; }
+    }
+
+    public String localIp() {
+        try {
+            for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                for (java.net.InetAddress a : Collections.list(ni.getInetAddresses())) {
+                    if (!a.isLoopbackAddress() && a instanceof Inet4Address) return a.getHostAddress();
+                }
+            }
+        } catch (Exception ignored) {}
+        return "";
+    }
+
+    public synchronized int callOut(final String calleeE164NoPlus) {
+        final int[] result = new int[]{-100};
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        invite().post(() -> {
+            try { result[0] = callOutInternal(calleeE164NoPlus); }
+            catch (Throwable e) { log("callOut error: " + e.getMessage()); }
+            latch.countDown();
+        });
+        try { latch.await(10, java.util.concurrent.TimeUnit.SECONDS); } catch (Exception ignored) {}
+        return result[0];
+    }
+
+    private int callOutInternal(String calleeE164NoPlus) {
+        if (!isConnected()) { log("Call failed: engine not connected"); return -101; }
+        String callId = UUID.randomUUID().toString();
+        int prep = ProjectWrapper.prepareCall(callId, calleeE164NoPlus);
+        log("prepareCall(" + calleeE164NoPlus + ")=" + prep);
+        if (prep < 0) return prep;
+        currentCallId = callId;
+        try {
+            int tr = ProjectWrapper.trying(callId,
+                "opus8_16;opus8_8;gsm;gsm_2g;gsm_abc;speex",
+                "vp8.4;vp8.1;vp8_conf", localIp(), 2);
+            log("trying result=" + tr);
+        } catch (Throwable e) { log("trying error: " + e.getMessage()); }
+        int r = ProjectWrapper.callVoip(calleeE164NoPlus, "audio",
+                "opus8_16;opus8_8;gsm;gsm_2g;gsm_abc;speex", 2, callId, localIp(), 0);
+        log("callVoip result=" + r + " callId=" + callId);
+        return r;
+    }
+    public synchronized int acceptIncoming() {
+        final String id = incomingCallId != null ? incomingCallId : currentCallId;
+        if (id == null) { log("No incoming call to accept"); return -102; }
+        final int[] rr = new int[]{-1};
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        invite().post(() -> {
+            rr[0] = ProjectWrapper.acceptCall(id, "opus8_16;opus8_8;gsm;gsm_2g;gsm_abc;speex", "vp8.4;vp8.1;vp8_conf", localIp(), 2);
+            latch.countDown();
+        });
+        try { latch.await(5, java.util.concurrent.TimeUnit.SECONDS); } catch (Exception ignored) {}
+        int r = rr[0];
+        log("acceptCall result=" + r);
+        currentCallId = id;
+        callConnected = true;
+        startAudio();
+        return r;
+    }
+
+    public synchronized int declineIncoming() {
+        final String id = incomingCallId != null ? incomingCallId : currentCallId;
+        if (id == null) return -102;
+        final int[] rr = new int[]{-1};
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        invite().post(() -> { rr[0] = ProjectWrapper.declineCall(id); latch.countDown(); });
+        try { latch.await(5, java.util.concurrent.TimeUnit.SECONDS); } catch (Exception ignored) {}
+        int r = rr[0];
+        log("declineCall result=" + r);
+        incomingCallId = null;
+        stopAudio();
+        return r;
+    }
+
+    public synchronized int hangup() {
+        final String id = currentCallId != null ? currentCallId : incomingCallId;
+        stopAudio();
+        if (id == null) { log("No active call"); return -102; }
+        final int[] rr = new int[]{-1};
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        invite().post(() -> { rr[0] = ProjectWrapper.hangupCall(id); latch.countDown(); });
+        try { latch.await(5, java.util.concurrent.TimeUnit.SECONDS); } catch (Exception ignored) {}
+        int r = rr[0];
+        log("hangupCall result=" + r);
+        currentCallId = null; incomingCallId = null;
+        return r;
+    }
+
+    public void setSpeaker(boolean on) {
+        try {
+            AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                am.setSpeakerphoneOn(on);
+            }
+            if (jniLoaded) ProjectWrapper.setSpeakerphoneOn(on);
+        } catch (Throwable t) { log("speaker failed: " + t.getMessage()); }
+    }
+
+    // ---- audio: 16 kHz mono PCM16, 20 ms frames ----
+    public synchronized void startAudio() {
+        if (audioRunning) return;
+        final int rate;
+        int r = 16000;
+        try { int er = ProjectWrapper.getAudioRate(); if (er > 0) r = er; } catch (Throwable ignored) {}
+        rate = r;
+        final int frame = (rate * 20 / 1000) * 2;
+        log("Audio init rate=" + rate + " frame=" + frame);
+        try { ProjectWrapper.initAudioProcess(frame, 0); log("initAudioProcess ok"); }
+        catch (Throwable e) { log("initAudioProcess error: " + e.getMessage()); }
+        AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+        if (am != null) am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+        audioRunning = true;
+
+        recThread = new Thread(() -> {
+            try {
+                int min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT);
+                recorder = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                        rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                        Math.max(min, frame * 4));
+                recorder.startRecording();
+                log("Recorder started");
+                byte[] buf = new byte[frame];
+                while (audioRunning) {
+                    int n = recorder.read(buf, 0, frame);
+                    if (n > 0 && callConnected) ProjectWrapper.sendAudio(buf, n);
+                    else Thread.sleep(5);
+                }
+            } catch (Throwable t) {
+                log("Recorder stopped: " + t.getMessage());
+            } finally {
+                try { if (recorder != null) { recorder.stop(); recorder.release(); } } catch (Throwable ignored) {}
+                recorder = null;
+            }
+        }, "BrilliantRecorder");
+        recThread.start();
+
+        playThread = new Thread(() -> {
+            try {
+                int min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT);
+                player = new AudioTrack(AudioManager.STREAM_VOICE_CALL, rate,
+                        AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                        Math.max(min, frame * 4), AudioTrack.MODE_STREAM);
+                player.play();
+                log("Player started");
+                byte[] buf = new byte[frame];
+                while (audioRunning) {
+                    int n = callConnected ? ProjectWrapper.getAudio(buf, frame) : 0;
+                    if (n > 0) player.write(buf, 0, Math.min(n, frame));
+                    else Thread.sleep(5);
+                }
+            } catch (Throwable t) {
+                log("Player stopped: " + t.getMessage());
+            } finally {
+                try { if (player != null) { player.stop(); player.release(); } } catch (Throwable ignored) {}
+                player = null;
+            }
+        }, "BrilliantPlayer");
+        playThread.start();
+        log("Audio started rate=" + rate);
+    }
+
+    public synchronized void stopAudio() {
+        if (!audioRunning) return;
+        audioRunning = false;
+        try { ProjectWrapper.destroyAudioProcess(); } catch (Throwable ignored) {}
+        AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+        if (am != null) { am.setSpeakerphoneOn(false); am.setMode(AudioManager.MODE_NORMAL); }
+        log("Audio stopped");
+    }
+
+    public String nativeLogTail() {
+        StringBuilder sb = new StringBuilder();
+        try {
+            File dir = new File(ctx.getFilesDir(), "zangi");
+            File[] files = dir.listFiles();
+            if (files != null) for (File f : files) sb.append(f.getName()).append(" ").append(f.length()).append("\n");
+            File parent = ctx.getFilesDir().getParentFile();
+            File[] pf = parent.listFiles();
+            if (pf != null) for (File f : pf) sb.append("parent/").append(f.getName()).append(" ").append(f.length()).append("\n");
+            if (files != null) for (File f : files) {
+                if (f.getName().startsWith("log_")) {
+                    byte[] data = new byte[(int) Math.min(f.length(), 8000)];
+                    java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "r");
+                    raf.seek(Math.max(0, f.length() - data.length));
+                    raf.readFully(data); raf.close();
+                    sb.append("--- ").append(f.getName()).append(" tail ---\n").append(new String(data, "UTF-8"));
+                }
+            }
+        } catch (Exception e) { sb.append("log read error: ").append(e.getMessage()); }
+        return sb.toString();
+    }
+
+    // ---- native callbacks ----
+    @Override public void onEvent(RtmpEvent e) {
+        if (e == null) return;
+        SignalingEventType t = e.getEventType();
+        log("Event: " + t + " number=" + e.getCallNumber() + " callId=" + e.getCallId()
+                + " incomingId=" + e.getIncomingCallId() + " voip=" + e.getIsVoip()
+                + " reason=" + e.getReason());
+        if (t == SignalingEventType.call_event_type_incoming
+                || t == SignalingEventType.call_event_type_incoming_second) {
+            incomingCallId = e.getIncomingCallId() != null ? e.getIncomingCallId() : e.getCallId(); incomingNumber = e.getCallNumber();
+            final String iid = incomingCallId;
+            invite().post(() -> {
+                try { log("trying incoming=" + ProjectWrapper.trying(iid,
+                    "opus8_16;opus8_8;gsm;gsm_2g;gsm_abc;speex", "vp8.4;vp8.1;vp8_conf", localIp(), 2)); }
+                catch (Throwable ex) { log("trying incoming error: " + ex.getMessage()); }
+            });
+        }
+        if (t == SignalingEventType.call_event_type_accepted
+                || t == SignalingEventType.call_event_type_connected) callConnected = true;
+        if (t == SignalingEventType.call_event_type_accepted
+                || t == SignalingEventType.call_event_type_connected
+                || t == SignalingEventType.status_event_audio
+                || t == SignalingEventType.call_event_result_accept) {
+            startAudio();
+        }
+        if (t == SignalingEventType.call_event_type_closed
+                || t == SignalingEventType.call_event_type_decline
+                || t == SignalingEventType.call_event_type_canceled
+                || t == SignalingEventType.call_event_end
+                || t == SignalingEventType.call_event_type_faild
+                || t == SignalingEventType.call_event_type_notenoughcredit) {
+            callConnected = false;
+            stopAudio();
+            currentCallId = null; incomingCallId = null;
+        }
+        if (t == SignalingEventType.reg_event_type_registration_success) { attempt = 0; registered = true; }
+        if (t == SignalingEventType.reg_event_type_registration_failure) {
+            registered = false;
+            log("Registration fail — পরের variant চেষ্টা করতে আবার Engine চালু চাপো");
+        }
+        Ui u = ui;
+        if (u != null) u.onCallEvent(e);
+    }
+
+    @Override public void onChat(MessageEvent e) {
+        // Messaging intentionally not handled.
+    }
+
+    @Override public void onService(String a, String b) {
+        log("Service event: " + a);
+    }
+}
+
+----- code/com/aslam/brilliant/BrilliantOverlay.java -----
+package com.aslam.brilliant;
+import android.app.Activity;
+import android.content.Intent;
+import android.graphics.Color;
+import android.view.Gravity;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.FrameLayout;
+public class BrilliantOverlay {
+    public static void attach(final Activity a) {
+        try {
+            android.telecom.TelecomManager tm = (android.telecom.TelecomManager) a.getSystemService(Activity.TELECOM_SERVICE);
+            android.telecom.PhoneAccountHandle handle = new android.telecom.PhoneAccountHandle(
+                new android.content.ComponentName(a, BrilliantConnectionService.class), "brilliant-out");
+            tm.registerPhoneAccount(android.telecom.PhoneAccount.builder(handle, "Brilliant Out")
+                .setCapabilities(android.telecom.PhoneAccount.CAPABILITY_CALL_PROVIDER)
+                .setSupportedUriSchemes(java.util.Arrays.asList("tel", "voicemail"))
+                .setAddress(android.net.Uri.fromParts("tel", "8801700000000", null))
+                .setSubscriptionAddress(android.net.Uri.fromParts("tel", "8801700000000", null))
+                .build());
+            android.widget.Toast.makeText(a, "accounts=" + tm.getCallCapablePhoneAccounts().size() + " mine=" + tm.getPhoneAccount(handle), android.widget.Toast.LENGTH_LONG).show();
+        } catch (Throwable e) {
+            android.widget.Toast.makeText(a, "Register fail: " + e, android.widget.Toast.LENGTH_LONG).show();
+        }
+        try {
+            a.getWindow().getDecorView().post(() -> {
+                try {
+                    ViewGroup root = (ViewGroup) a.getWindow().getDecorView();
+                    Button b = new Button(a);
+                    b.setText("Brilliant Connect");
+                    b.setTextColor(Color.WHITE);
+                    b.setBackgroundColor(0xFF0B7A3E);
+                    FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    lp.gravity = Gravity.BOTTOM | Gravity.END;
+                    lp.rightMargin = 40; lp.bottomMargin = 260;
+                    b.setLayoutParams(lp);
+                    b.setOnClickListener(v -> {
+                        try { a.startActivity(new Intent(android.telecom.TelecomManager.ACTION_CHANGE_PHONE_ACCOUNTS)); }
+                        catch (Throwable e) { a.startActivity(new Intent(a, BrilliantActivity.class)); }
+                    });
+                    root.addView(b);
+                } catch (Throwable ignored) {}
+            });
+        } catch (Throwable ignored) {}
+    }
+}
+
+----- code/com/aslam/brilliant/BrilliantService.java -----
+package com.aslam.brilliant;
+import android.app.*;
+import android.content.Intent;
+import android.os.IBinder;
+public class BrilliantService extends Service {
+    public IBinder onBind(Intent i){ return null; }
+    public int onStartCommand(Intent i,int f,int id){
+        NotificationManager nm=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);
+        nm.createNotificationChannel(new NotificationChannel("brilliant","Brilliant Connect",NotificationManager.IMPORTANCE_LOW));
+        Notification n=new Notification.Builder(this,"brilliant")
+            .setContentTitle("Brilliant Connect online")
+            .setContentText("Incoming কলের জন্য online আছো")
+            .setSmallIcon(android.R.drawable.sym_call_outgoing)
+            .build();
+        startForeground(1,n);
+        return START_STICKY;
+    }
+}
+
+----- code/com/beint/project/core/ConferenceCommandCallBack.java -----
+package com.beint.project.core;
+public final class ConferenceCommandCallBack extends RtmpEvent {
+    private int command; private String sender;
+    public ConferenceCommandCallBack(byte[] b,int i,int j){
+        if(b!=null) sender=new String(b); command=i; eventType=SignalingEventType.fromValue(j);}
+    public int getCommand(){return command;} public String getSender(){return sender;}
+    public void setCommand(int i){command=i;} public void setSender(String s){sender=s;}
+}
+
+----- code/com/beint/project/core/MessageEvent.java -----
+package com.beint.project.core;
+public final class MessageEvent {
+    private int eventType; private String fileName; private int fileSize; private String from;
+    private int instMessageType; private byte[] json; private byte[] message; private byte[] thumb; private String tid;
+    public MessageEvent(byte[] a,byte[] b,byte[] c,int d,int e){message=a;json=b;thumb=c;eventType=d;instMessageType=e;}
+    public MessageEvent(byte[] a,byte[] b,int d,int e){message=a;json=b;eventType=d;instMessageType=e;}
+    public MessageEvent(byte[] a,int d){message=a;eventType=d;}
+    public MessageEvent(byte[] a,int d,int e){message=a;eventType=d;instMessageType=e;}
+    public MessageEvent(String a,String b,String c,int d,int e){from=a;tid=b;fileName=c;eventType=d;instMessageType=e;}
+    public int getEventType(){return eventType;} public String getFileName(){return fileName;}
+    public int getFileSize(){return fileSize;} public String getFrom(){return from;}
+    public int getInstMessageType(){return instMessageType;} public byte[] getJson(){return json;}
+    public byte[] getMessage(){return message;} public byte[] getThumb(){return thumb;} public String getTid(){return tid;}
+    public void setEventType(int i){eventType=i;} public void setFileName(String s){fileName=s;}
+    public void setFileSize(int i){fileSize=i;} public void setFrom(String s){from=s;}
+    public void setInstMessageType(int i){instMessageType=i;} public void setJson(byte[] b){json=b;}
+    public void setMessage(byte[] b){message=b;} public void setThumb(byte[] b){thumb=b;}
+    public void setTid(String s){tid=s;}
+}
+
+----- code/com/beint/project/core/RtmpEvent.java -----
+package com.beint.project.core;
+import java.io.Serializable;
+public class RtmpEvent implements Serializable {
+    private byte[] activeUsersData; private String avatarHash; private int bData;
+    private String callId; private String callNumber; private long callTime; private String callType;
+    private String displayName; protected SignalingEventType eventType; private String firstName;
+    private String incomingCallId; private int isVoip; private int isXmppConnect; private String lastName;
+    private boolean local; private String messageType; private String playName; private String publishName;
+    private int reason; private long registerDiffTime; private long registerTime; private String settings;
+    private String stunIp; private String syncNumber;
+    public RtmpEvent(){}
+    public RtmpEvent(byte[] b,int i){eventType=SignalingEventType.fromValue(i);activeUsersData=b;}
+    public RtmpEvent(String a,String b,String c,String d,String e,String f,String g,String h,String i2,int j,int k,long l,long m,long n){
+        messageType=a;callNumber=b;displayName=c;callId=d;publishName=e;playName=f;stunIp=g;bData=j;
+        eventType=SignalingEventType.fromValue(k);settings=h;callType=i2;callTime=l;registerTime=m;registerDiffTime=n;}
+    public RtmpEvent(byte[] a,byte[] b,byte[] c,byte[] d,byte[] e,byte[] f,byte[] g,byte[] h,byte[] i2,byte[] j,int k,int l,long m,long n,long o,byte[] p,byte[] q,byte[] r,int s,int t,int u){
+        if(a!=null)messageType=new String(a); if(b!=null)callNumber=new String(b);
+        if(c!=null)displayName=new String(c); if(e!=null)callId=new String(e);
+        if(f!=null)publishName=new String(f); if(g!=null)playName=new String(g);
+        if(h!=null)stunIp=new String(h); if(i2!=null)settings=new String(i2);
+        if(j!=null)callType=new String(j); bData=k; eventType=SignalingEventType.fromValue(l);
+        callTime=m;registerTime=n;registerDiffTime=o;
+        if(p!=null)firstName=new String(p); if(q!=null)lastName=new String(q);
+        if(r!=null)avatarHash=new String(r); isVoip=s;isXmppConnect=t;reason=u;
+        if(d!=null)incomingCallId=new String(d);}
+    public RtmpEvent(String a,String b,String c,String d,String e,String f,String g,String h,String i2,boolean j,int k,long l,long m,long n){
+        messageType=a;callNumber=b;displayName=c;callId=d;publishName=e;playName=f;stunIp=g;settings=h;callType=i2;
+        bData=j?1:0;eventType=SignalingEventType.fromValue(k);callTime=l;registerTime=m;registerDiffTime=n;}
+    public RtmpEvent(String a,String b,String c,String d,String e,SignalingEventType t){
+        messageType=a;callNumber=b;callId=c;publishName=d;playName=e;eventType=t;local=true;}
+    public RtmpEvent(String a,String b,String c,String d,String e,SignalingEventType t,String f){
+        messageType=a;callNumber=b;callId=c;publishName=d;playName=e;eventType=t;local=true;syncNumber=f;}
+    public byte[] getActiveUsersData(){return activeUsersData;}
+    public String getAvatarHash(){return avatarHash;}
+    public String getCallId(){return callId;}
+    public String getCallNumber(){String s=callNumber;
+        if(s!=null&&s.startsWith("sip:")&&s.contains("@")) callNumber=s.substring(4,s.indexOf("@"));
+        return callNumber;}
+    public long getCallTime(){return callTime;} public String getCallType(){return callType;}
+    public String getDisplayName(){return displayName;} public SignalingEventType getEventType(){return eventType;}
+    public String getFirstName(){return firstName;} public String getIncomingCallId(){return incomingCallId;}
+    public int getIsVoip(){return isVoip;} public int getIsXmppConnect(){return isXmppConnect;}
+    public String getLastName(){return lastName;} public String getMessageType(){return messageType;}
+    public String getPlayName(){return playName;} public String getPublishName(){return publishName;}
+    public int getReason(){return reason;} public long getRegisterDiffTime(){return registerDiffTime;}
+    public long getRegisterTime(){return registerTime;} public String getSettings(){return settings;}
+    public String getStunIp(){return stunIp;} public String getSyncNumber(){return syncNumber;}
+    public boolean isLocal(){return local;} public int isbData(){return bData;}
+    public void setActiveUsersData(byte[] b){activeUsersData=b;}
+    public void setAvatarHash(String s){avatarHash=s;} public void setCallType(String s){callType=s;}
+    public void setFirstName(String s){firstName=s;} public void setIncomingCallId(String s){incomingCallId=s;}
+    public void setIsVoip(int i){isVoip=i;} public void setIsXmppConnect(int i){isXmppConnect=i;}
+    public void setLastName(String s){lastName=s;} public void setReason(int i){reason=i;}
+    public String toString(){return "RtmpEvent{type="+eventType+",callNumber="+callNumber+",callId="+callId
+        +",incomingCallId="+incomingCallId+",isVoip="+isVoip+",reason="+reason+",settings="+settings+"}";}
+}
+
+----- code/com/beint/project/core/SignalingEventType.java -----
+package com.beint.project.core;
+public enum SignalingEventType {
+    event_type_unknown(0), event_connected(1), event_disconnected(2), event_audiodata(3),
+    event_videodata(4), event_publisher_stream_created(5), event_publishe_started(6),
+    event_ping(7), event_pong(8), chat_event_type_change_udp_2_tcp(9),
+    call_event_result_accept(51), call_event_result_call(52), call_event_result_trying(53),
+    call_event_result_hangup(54), call_event_result_decline(55), call_event_result_ringing(56),
+    call_event_result_hold(57), call_event_result_unhold(58), call_event_result_end(59),
+    reg_event_type_registration_success(101), reg_event_type_unregistration_success(102),
+    reg_event_type_registration_failure(103), reg_event_type_login(104),
+    rtmp_reg_event_type_finished_call_price(105), call_event_type_status(121),
+    call_event_type_incoming(122), call_event_type_inprogress(123), call_event_type_ringing(124),
+    call_event_type_accepted(125), call_event_type_connected(126), call_event_type_closed(127),
+    call_event_type_decline(128), call_event_type_canceled(129), call_event_type_busy_here(130),
+    call_event_type_not_acceptable_here(131), call_event_type_request_terminated(132),
+    call_event_type_temporarily_unavailable(133), call_event_type_not_found(134),
+    call_event_type_notenoughcredit(135), call_event_type_calllimitreached(136),
+    call_event_type_requesttimeout(137), call_event_type_local_hold_ok(138),
+    call_event_type_local_hold_nok(139), call_event_type_local_resume_ok(140),
+    call_event_type_local_resume_nok(141), call_event_type_remote_hold(142),
+    call_event_type_remote_unhold(143), call_event_type_refer(144), call_event_type_forbidden(145),
+    call_event_type_ringing_wm(146), call_event_type_media(147), call_event_type_changemedia(148),
+    call_event_type_acceptchangemedia(149), call_event_type_missedcall(150),
+    call_event_type_nosuchcall(151), call_event_type_incompleteaddress(152),
+    call_event_type_service_unavailable(153), call_event_type_incoming_second(154),
+    call_event_type_busy_here_2(155), call_event_type_response(156), call_event_end(157),
+    rtmp_call_event_type_request_terminated(158), rtmp_call_event_type_internal_server_error(159),
+    status_event_increase(201), status_event_decrease(202), status_event_initmedia(203),
+    status_event_video_rtrnsmt(204), status_event_call_prepared(205), status_event_service(206),
+    status_event_changeaudiosettings(207), status_event_video_on(208), status_event_video_bitrate(209),
+    status_event_type_callfailed(210), status_event_noaudio(211), status_event_audio(212),
+    status_event_tcpconnected(213), status_event_tcpdisconnected(214),
+    status_event_type_acceptfailed(215), status_event_activity(216), status_event_activity_list(217),
+    status_event_service_call(218), chat_event_type_txt_message(301),
+    chat_event_type_txt_msg_delivered(302), chat_event_type_roster(303), chat_event_type_presence(304),
+    chat_event_result_txt_message(305), chat_event_result_dlv_notify(306),
+    chat_event_type_txt_msg_server_recieved(307), chat_event_type_txt_msg_check_status(308),
+    chat_event_type_txt_msg_check_delivery_response(309), chat_event_type_inst_message(310),
+    chat_event_type_inst_result_message(311), chat_event_type_secret_message(312),
+    chat_event_type_secret_result_message(313), chat_event_e2e_state(314),
+    chat_event_type_txt_msg_recieved(315), chat_event_type_synchronization(316),
+    chat_event_type_result_sync(317), chat_event_type_msg_status_batch(318),
+    chat_event_type_msg_status_batch_result(319), call_event_result_conf_cancel(320),
+    chat_event_type_status_list(321), call_event_conf_call_existing_ack(322),
+    chat_event_type_reject(323), chat_event_type_part_message(324), call_event_result_conf_mute(325),
+    call_event_result_conf_mute_all(326), call_event_result_conf_change_initiator(327),
+    chat_event_transfer_file_paths(328), chat_event_end(329), file_transfer_send(351),
+    file_transfer_accept(352), file_transfer_reject(353), file_transfer_cancel(354),
+    file_transfer_eof(355), file_transfer_delivered(356), file_transfer_end(357),
+    call_event_type_outgoing_call(1000), call_event_type_faild(1001);
+    private final int value;
+    SignalingEventType(int v){value=v;}
+    public int getValue(){return value;}
+    public static SignalingEventType fromValue(int v){
+        for(SignalingEventType t:values()) if(t.value==v) return t;
+        return event_type_unknown;
+    }
+}
+
+----- code/com/beint/project/core/SignalingEventTypeKt.java -----
+package com.beint.project.core;
+public final class SignalingEventTypeKt {
+    public static final SignalingEventType signalingEventTypeValueOf(int i){
+        return SignalingEventType.fromValue(i);
+    }
+}
+
+----- code/com/beint/project/core/endtoend/RawRipeMessage.java -----
+package com.beint.project.core.endtoend;
+public class RawRipeMessage {
+    private final int errorCode; private int mKeyLength; private byte[] mMsgText; private byte[] mRecData;
+    public RawRipeMessage(byte[] a,byte[] b,int i,int j){mMsgText=a;mKeyLength=i;mRecData=b;errorCode=j;}
+    public RawRipeMessage(int i){errorCode=i;}
+    public int getErrorCode(){return errorCode;} public int getKeyLength(){return mKeyLength;}
+    public byte[] getMsgText(){return mMsgText;} public byte[] getRecData(){return mRecData;}
+    public void setKeyLength(int i){mKeyLength=i;} public void setMsgText(byte[] b){mMsgText=b;}
+    public void setRecData(byte[] b){mRecData=b;}
+}
+
+----- code/com/beint/project/core/media/video/camera/NV21Buffer.java -----
+package com.beint.project.core.media.video.camera;
+public class NV21Buffer {
+    private final byte[] data; private final int width; private final int height;
+    public NV21Buffer(byte[] data, int width, int height, Runnable r) {
+        this.data = data; this.width = width; this.height = height;
+    }
+    public byte[] getData() { return data; }
+    public int getWidth() { return width; }
+    public int getHeight() { return height; }
+    public void retain() {}
+    public void release() {}
+}
+
+----- code/com/beint/project/core/utils/ProjectLog.java -----
+package com.beint.project.core.utils;
+import android.util.Log;
+public class ProjectLog {
+    public static void d(String t,String m){Log.d(t,String.valueOf(m));}
+    public static void i(String t,String m){Log.i(t,String.valueOf(m));}
+    public static void e(String t,String m){Log.e(t,String.valueOf(m));}
+    public static void w(String t,String m){Log.w(t,String.valueOf(m));}
+    public static void v(String t,String m){Log.v(t,String.valueOf(m));}
+    public static void log(String m){Log.d("ProjectLog",String.valueOf(m));}
+    public static void printLog(String m){Log.d("ProjectLog",String.valueOf(m));}
+}
+
+----- code/com/beint/project/core/wrapper/ProjectWrapper.java -----
+package com.beint.project.core.wrapper;
+import android.util.Log;
+import com.beint.project.core.MessageEvent;
+import com.beint.project.core.RtmpEvent;
+import java.nio.charset.Charset;
+public class ProjectWrapper {
+    public interface Listener {
+        void onEvent(RtmpEvent e);
+        void onChat(MessageEvent e);
+        void onService(String a,String b);
+    }
+    private static volatile Listener listener;
+    public static void setListener(Listener l){listener=l;}
+    public static void eventHandler(RtmpEvent e){
+        Log.i("BrilliantEngine","eventHandler "+e);
+        Listener l=listener; if(l!=null) l.onEvent(e);
+    }
+    public static void chatHandler(MessageEvent e){
+        Listener l=listener; if(l!=null) l.onChat(e);
+    }
+    public static void serviceHandler(String a,String b){
+        Log.d("BrilliantEngine","serviceHandler "+a+" "+b);
+        Listener l=listener; if(l!=null) l.onService(a,b);
+    }
+    public static void serviceHandler(byte[] a,byte[] b){
+        if(a!=null&&b!=null) serviceHandler(new String(a),new String(b,Charset.forName("UTF-8")));
+    }
+    public static void statisticsHandler(int a,int b,double c,double d,double e,int f,int g){{ Listener l=listener; if(l!=null) l.onService("statisticsHandler",""); }}
+    public static void statisticsBCHandler(int a,int b,int c){{ Listener l=listener; if(l!=null) l.onService("statisticsBCHandler",""); }}
+    public static void statisticsAudioP2PHandler(int a){{ Listener l=listener; if(l!=null) l.onService("statisticsAudioP2PHandler",""); }}
+    public static void statisticsVideoP2PHandler(int a){{ Listener l=listener; if(l!=null) l.onService("statisticsVideoP2PHandler",""); }}
+    public static void statisticsAcceptTimeHandler(int a){{ Listener l=listener; if(l!=null) l.onService("statisticsAcceptTimeHandler",""); }}
+    public static void socketEventHandler(int a){{ Listener l=listener; if(l!=null) l.onService("socketEventHandler",""+a); }}
+    public static String getIpAddress() {
+        try {
+            for (java.net.NetworkInterface ni : java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces())) {
+                for (java.net.InetAddress a : java.util.Collections.list(ni.getInetAddresses())) {
+                    if (!a.isLoopbackAddress() && a instanceof java.net.Inet4Address) return a.getHostAddress();
+                }
+            }
+        } catch (Exception ignored) {}
+        return "";
+    }
+    public static native void init(String dataFolder,String logName);
+    public static native int start(String host,int port,String wsUrl,String udid,String sipHost,
+        String username,String password,String a,String engineVersion,String model,String appVersion,
+        String prefix,String protimeSip,int w,int h,int showOnline,int joinPush,int background);
+    public static native int stop();
+    public static native int unRegister(boolean b);
+    public static native int reconnect(int i);
+    public static native int isConnected();
+    public static native long getLastPacketTime();
+    public static native String getEngineVersion();
+    public static native int prepareCall(String callId,String number);
+    public static native int callVoip(String number,String type,String codec,int i,String callId,String ip,int j);
+    public static native int call(String number,String type,String audioCodec,String videoCodec,int i,
+        String callId,String ip,int j,String email,String first,String last,String hash);
+    public static native int acceptCall(String a,String b,String callId,String ip,int i);
+    public static native int declineCall(String callId);
+    public static native int hangupCall(String callId);
+    public static native int closeCall(String callId);
+    public static native int holdCall(String callId,boolean b);
+    public static native int trying(String a,String b,String c,String d,int i);
+    public static native int reTrying();
+    public static native boolean isCallIdle();
+    public static native void sendAudio(byte[] b,int i);
+    public static native int getAudio(byte[] b,int i);
+    public static native int getAudioRate();
+    public static native int getAudioBlockCountry();
+    public static native int initAudioProcess(int frameLen,int route);
+    public static native int destroyAudioProcess();
+    public static native int setSpeakerphoneOn(boolean b);
+    public static native int setAppState(boolean b);
+    public static native void onNetChange(int i);
+    public static native int sendPing();
+    public static native void sendDtmf(String a,String b);
+    public static native int setVideoHandler(ProxyVideoConsumerCallback c);
+    public static native void startLogs();
+}
+
+----- code/com/beint/project/core/wrapper/ProxyAudioConsumer.java -----
+package com.beint.project.core.wrapper;
+public class ProxyAudioConsumer extends ProxyPlugin {
+    private boolean isConference;
+    protected void finalize(){ delete(); }
+    public long getGain(){ return 0L; }
+    public int getRate(){ return isConference?16000:ProjectWrapper.getAudioRate(); }
+    public boolean isConference(){ return isConference; }
+    public final int pull(byte[] b,int i){ return ProjectWrapper.getAudio(b,i); }
+    public boolean reset(){ return false; }
+    public void setConference(boolean b){ isConference=b; }
+    public boolean setGain(long l){ return false; }
+}
+
+----- code/com/beint/project/core/wrapper/ProxyAudioProducer.java -----
+package com.beint.project.core.wrapper;
+public class ProxyAudioProducer extends ProxyPlugin {
+    private boolean isConference;
+    public int destroyAEC(){ return ProjectWrapper.destroyAudioProcess(); }
+    protected void finalize(){}
+    public long getGain(){ return 0L; }
+    public int getRate(){ return ProjectWrapper.getAudioRate(); }
+    public int initAEC(int a,int b){ return ProjectWrapper.initAudioProcess(a,b); }
+    public boolean isConference(){ return isConference; }
+    public final void push(byte[] b,int i){ ProjectWrapper.sendAudio(b,i); }
+    public void setConference(boolean b){ isConference=b; }
+    public boolean setGain(long l){ return false; }
+    public int setSpeakerphoneOn(boolean b){ return ProjectWrapper.setSpeakerphoneOn(b); }
+}
+
+----- code/com/beint/project/core/wrapper/ProxyPlugin.java -----
+package com.beint.project.core.wrapper;
+import java.math.BigInteger;
+public abstract class ProxyPlugin {
+    protected boolean swigCMemOwn;
+    private long swigCPtr;
+    public static long getCPtr(ProxyPlugin p){ return p==null?0L:p.swigCPtr; }
+    public synchronized void delete(){ swigCMemOwn=false; swigCPtr=0L; }
+    protected void finalize(){ delete(); }
+    public BigInteger getId(){ return new BigInteger("1"); }
+    public abstract int getRate();
+}
+
+----- code/com/beint/project/core/wrapper/ProxyVideoConsumerCallback.java -----
+package com.beint.project.core.wrapper;
+public class ProxyVideoConsumerCallback {
+    public int consume(){return 0;} public int pause(){return 0;}
+    public int prepare(int a,int b,int c){return 0;} public int start(){return 0;}
+    public int stop(){return 0;} public void videoHandler(int i){}
+    public void videoHandler(byte[] b,int i,int j){}
+}
+
+----- code/com/beint/project/core/wrapper/UrlConfig.java -----
+package com.beint.project.core.wrapper;
+public final class UrlConfig {
+    public static final UrlConfig INSTANCE=new UrlConfig();
+    public static final String baseLink="https://nservices.brilliant.com.bd/zangiServices";
+    public static final String hostName="nservices.brilliant.com.bd";
+    public static final String prefix="ba";
+    private static boolean loaded=false;
+    private UrlConfig(){}
+    public String getUrl(int i){
+        synchronized(UrlConfig.class){
+            if(!loaded){System.loadLibrary("projectcore_light");loaded=true;}
+        }
+        return getUrlByType(i);
+    }
+    public native String getUrlByType(int i);
+}
+
+----- code/com/beint/project/core/wrapper/sdk/ZConferenceActiveUserUnit.java -----
+package com.beint.project.core.wrapper.sdk;
+public class ZConferenceActiveUserUnit {
+    private long lastActivityTime; private long startActivityTime; private int userId; private String userName;
+    public ZConferenceActiveUserUnit(int i,String s,long a,long b){userId=i;userName=s;startActivityTime=a;lastActivityTime=b;}
+    public long getLastActivityTime(){return lastActivityTime;}
+    public long getStartActivityTime(){return startActivityTime;}
+    public int getUserId(){return userId;} public String getUserName(){return userName;}
+    public void setLastActivityTime(long l){lastActivityTime=l;}
+}
+
+----- code/com/beint/project/core/wrapper/sdk/ZConferenceParticipant.java -----
+package com.beint.project.core.wrapper.sdk;
+import java.util.HashMap; import java.util.Map;
+public class ZConferenceParticipant {
+    private final String name; private final int participantId; private final Map<Integer,String> properties;
+    public ZConferenceParticipant(int i,String s,HashMap<Integer,String> m){participantId=i;name=s;properties=m;}
+    public ZConferenceParticipant(int i,String s){participantId=i;name=s;properties=new HashMap<>();}
+    public Map<Integer,String> getAll(){synchronized(properties){return new HashMap<>(properties);}}
+    public int getId(){return participantId;} public String getName(){return name;}
+    public String getProperty(int i){synchronized(properties){return properties.get(i);}}
+    public void setProperty(int i,String s){synchronized(properties){properties.put(i,s);}}
+}
