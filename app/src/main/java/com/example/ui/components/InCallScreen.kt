@@ -244,7 +244,7 @@ fun InCallScreen(
                 Text(
                     text = diag,
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                    color = Color.White.copy(alpha = 0.55f),
+                    color = Color.White.copy(alpha = 0.78f),
                     textAlign = TextAlign.Center
                 )
             }

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -147,6 +148,12 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
 
     @Volatile private var audioRunning = false
     @Volatile private var muted = false
+    @Volatile private var startedAudioRate = 0
+    @Volatile private var txFramesCount = 0L
+    @Volatile private var rxFramesCount = 0L
+    @Volatile private var initAudioResult = 0
+    @Volatile private var micReadStatus = "OK"
+    @Volatile private var lastEventName = ""
     private var recThread: Thread? = null
     private var playThread: Thread? = null
     private var recorder: AudioRecord? = null
@@ -693,7 +700,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
             statusNote = "Brilliant Out • HD Audio"
         )
         dismissIncomingNotification()
-        startAudio()
+        restartAudioIfNeeded()
     }
 
     fun declineIncoming() {
@@ -791,13 +798,25 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         }
     }
 
+    @Suppress("DEPRECATION")
     fun setSpeaker(on: Boolean) {
         try {
             val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             if (am != null) {
                 am.mode = AudioManager.MODE_IN_COMMUNICATION
-                @Suppress("DEPRECATION")
-                am.isSpeakerphoneOn = on
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    if (on) {
+                        val speaker = am.availableCommunicationDevices.firstOrNull {
+                            it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                        }
+                        if (speaker != null) am.setCommunicationDevice(speaker)
+                        else am.isSpeakerphoneOn = true
+                    } else {
+                        am.clearCommunicationDevice()
+                    }
+                } else {
+                    am.isSpeakerphoneOn = on
+                }
             }
             if (jniLoaded) ProjectWrapper.setSpeakerphoneOn(on)
         } catch (t: Throwable) {
@@ -811,11 +830,25 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
 
     @Suppress("DEPRECATION")
     @Synchronized
+    private fun restartAudioIfNeeded() {
+        val currentRate = try {
+            ProjectWrapper.getAudioRate().takeIf { it > 0 } ?: 8000
+        } catch (_: Throwable) {
+            8000
+        }
+        if (!audioRunning) {
+            startAudio()
+        } else if (currentRate != startedAudioRate || (txFramesCount == 0L && rxFramesCount == 0L)) {
+            log("Restarting audio on call connect (prevRate=$startedAudioRate newRate=$currentRate tx=$txFramesCount rx=$rxFramesCount)")
+            stopAudio()
+            startAudio()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    @Synchronized
     private fun startAudio() {
         if (audioRunning || !jniLoaded) return
-
-        // Refresh foreground service with microphone type if permitted
-        startForegroundService()
 
         val hasMic = ContextCompat.checkSelfPermission(
             ctx, Manifest.permission.RECORD_AUDIO
@@ -830,16 +863,21 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         } catch (_: Throwable) {
             8000
         }
+        startedAudioRate = rate
+        txFramesCount = 0L
+        rxFramesCount = 0L
         val frame = (rate * 20 / 1000) * 2
         log("Audio init rate=$rate frame=$frame micPerm=$hasMic")
-        updateAudioDiag("Audio ${rate}Hz (frame=$frame)")
 
-        try {
-            ProjectWrapper.initAudioProcess(frame, 0)
-            log("initAudioProcess ok")
+        initAudioResult = try {
+            ProjectWrapper.initAudioProcess(frame, 0).also {
+                log("initAudioProcess($frame, 0)=$it")
+            }
         } catch (e: Throwable) {
             log("initAudioProcess error: ${e.message}")
+            -99
         }
+        updateAudioDiag("Audio ${rate}Hz aec=$initAudioResult mic=${if (hasMic) "OK" else "NO"}")
 
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         if (am != null) {
@@ -861,7 +899,18 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                 am.mode = AudioManager.MODE_IN_COMMUNICATION
                 am.isMicrophoneMute = muted
                 val speakerOn = _activeCall.value?.isSpeakerOn ?: false
-                am.isSpeakerphoneOn = speakerOn
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    if (speakerOn) {
+                        val spk = am.availableCommunicationDevices.firstOrNull {
+                            it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                        }
+                        if (spk != null) am.setCommunicationDevice(spk)
+                    } else {
+                        am.clearCommunicationDevice()
+                    }
+                } else {
+                    am.isSpeakerphoneOn = speakerOn
+                }
                 ProjectWrapper.setSpeakerphoneOn(speakerOn)
             } catch (t: Throwable) {
                 log("AudioManager setup warning: ${t.message}")
@@ -871,7 +920,8 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         audioRunning = true
 
         recThread = Thread({
-            var txFrames = 0L
+            var localRec: AudioRecord? = null
+            micReadStatus = "OK"
             try {
                 val min = AudioRecord.getMinBufferSize(
                     rate,
@@ -886,8 +936,10 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                     AudioFormat.ENCODING_PCM_16BIT,
                     bufSize
                 )
+                localRec = rec
                 recorder = rec
                 if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                    micReadStatus = "Init(${rec.state})"
                     log("AudioRecord init failed state=${rec.state}")
                     updateAudioDiag("Mic init failed (${rec.state})")
                     return@Thread
@@ -901,10 +953,11 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                     if (n > 0) {
                         if (callConnected) {
                             ProjectWrapper.sendAudio(if (muted) silent else buf, n)
-                            txFrames++
-                            if (txFrames == 1L) log("TX audio flowing (${n}B)")
+                            txFramesCount++
+                            if (txFramesCount == 1L) log("TX audio flowing (${n}B)")
                         }
                     } else {
+                        micReadStatus = "Read($n)"
                         Thread.sleep(5)
                     }
                 }
@@ -912,13 +965,14 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                 log("Recorder stopped: ${t.message}")
                 updateAudioDiag("Mic error: ${t.message}")
             } finally {
-                try { recorder?.stop(); recorder?.release() } catch (_: Throwable) {}
-                recorder = null
+                try { localRec?.stop(); localRec?.release() } catch (_: Throwable) {}
+                if (recorder === localRec) recorder = null
             }
         }, "BrilliantRecorder").apply { start() }
 
         playThread = Thread({
-            var rxFrames = 0L
+            var localTrk: AudioTrack? = null
+            var lastUiReportMs = 0L
             try {
                 val min = AudioTrack.getMinBufferSize(
                     rate,
@@ -934,6 +988,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                     bufSize,
                     AudioTrack.MODE_STREAM
                 )
+                localTrk = trk
                 player = trk
                 if (trk.state != AudioTrack.STATE_INITIALIZED) {
                     log("AudioTrack init failed state=${trk.state}")
@@ -947,21 +1002,28 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                     val n = if (callConnected) ProjectWrapper.getAudio(buf, frame) else 0
                     if (n > 0) {
                         trk.write(buf, 0, minOf(n, frame))
-                        rxFrames++
-                        if (rxFrames == 1L) {
+                        rxFramesCount++
+                        if (rxFramesCount == 1L) {
                             log("RX audio flowing (${n}B)")
-                            updateAudioDiag("Audio ${rate}Hz • Connected")
                         }
                     } else {
                         Thread.sleep(5)
+                    }
+                    val now = System.currentTimeMillis()
+                    if (callConnected && now - lastUiReportMs >= 1000L) {
+                        lastUiReportMs = now
+                        updateAudioDiag(
+                            "${rate}Hz aec=$initAudioResult mic=$micReadStatus TX:$txFramesCount RX:$rxFramesCount" +
+                                if (lastEventName.isNotBlank()) " • $lastEventName" else ""
+                        )
                     }
                 }
             } catch (t: Throwable) {
                 log("Player stopped: ${t.message}")
                 updateAudioDiag("Speaker error: ${t.message}")
             } finally {
-                try { player?.stop(); player?.release() } catch (_: Throwable) {}
-                player = null
+                try { localTrk?.stop(); localTrk?.release() } catch (_: Throwable) {}
+                if (player === localTrk) player = null
             }
         }, "BrilliantPlayer").apply { start() }
     }
@@ -971,6 +1033,12 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
     private fun stopAudio() {
         if (!audioRunning) return
         audioRunning = false
+        val rt = recThread
+        val pt = playThread
+        recThread = null
+        playThread = null
+        try { rt?.join(350L) } catch (_: Throwable) {}
+        try { pt?.join(350L) } catch (_: Throwable) {}
         try { if (jniLoaded) ProjectWrapper.destroyAudioProcess() } catch (_: Throwable) {}
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         if (am != null) {
@@ -981,7 +1049,11 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                     am.abandonAudioFocus(null)
                 }
                 am.isMicrophoneMute = false
-                am.isSpeakerphoneOn = false
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    am.clearCommunicationDevice()
+                } else {
+                    am.isSpeakerphoneOn = false
+                }
                 am.mode = AudioManager.MODE_NORMAL
             } catch (_: Throwable) {}
         }
@@ -1065,6 +1137,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         if (e == null) return
         val t = e.eventType
         if (t != SignalingEventType.event_pong && t != SignalingEventType.event_ping) {
+            lastEventName = t.name
             log("Event: $t num=${e.callNumber} reason=${e.reason}")
         }
 
@@ -1148,7 +1221,8 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                 } catch (_: Throwable) {}
             }
             SignalingEventType.status_event_call_prepared,
-            SignalingEventType.call_event_type_inprogress -> {
+            SignalingEventType.call_event_type_inprogress,
+            SignalingEventType.call_event_type_media -> {
                 sawCallProgress = true
                 val cur = _activeCall.value
                 if (cur != null && cur.phase == VoipCallPhase.DIALING) {
@@ -1159,10 +1233,13 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
             SignalingEventType.call_event_type_ringing_wm,
             SignalingEventType.call_event_result_ringing -> {
                 sawCallProgress = true
-                _activeCall.value = _activeCall.value?.copy(
-                    phase = VoipCallPhase.RINGING,
-                    statusNote = "Ringing..."
-                )
+                val cur = _activeCall.value
+                if (cur != null && cur.phase != VoipCallPhase.ACTIVE) {
+                    _activeCall.value = cur.copy(
+                        phase = VoipCallPhase.RINGING,
+                        statusNote = "Ringing..."
+                    )
+                }
             }
             SignalingEventType.call_event_type_accepted,
             SignalingEventType.call_event_type_connected -> {
@@ -1173,20 +1250,12 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                     connectedAtMs = _activeCall.value?.connectedAtMs ?: System.currentTimeMillis(),
                     statusNote = "Brilliant Out • HD Audio"
                 )
-                startAudio()
+                restartAudioIfNeeded()
             }
             SignalingEventType.status_event_audio,
-            SignalingEventType.call_event_result_accept,
-            SignalingEventType.call_event_type_media -> {
+            SignalingEventType.call_event_result_accept -> {
                 sawCallProgress = true
-                callConnected = true
-                if (_activeCall.value?.phase != VoipCallPhase.INCOMING) {
-                    _activeCall.value = _activeCall.value?.copy(
-                        phase = VoipCallPhase.ACTIVE,
-                        connectedAtMs = _activeCall.value?.connectedAtMs ?: System.currentTimeMillis(),
-                        statusNote = "Brilliant Out • HD Audio"
-                    )
-                }
+                // Start audio device early without prematurely starting the call timer or flipping phase to ACTIVE
                 startAudio()
             }
             SignalingEventType.call_event_type_notenoughcredit,
