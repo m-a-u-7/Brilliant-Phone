@@ -23,6 +23,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.PowerManager
 import android.os.Process
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.WindowManager
@@ -782,10 +783,8 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
             inviteHandler.post {
                 try {
                     val r = ProjectWrapper.declineCall(id)
-                    log("declineCall=$r idle=${ProjectWrapper.isCallIdle()}")
-                    if (!ProjectWrapper.isCallIdle()) {
-                        ProjectWrapper.closeCall(id)
-                    }
+                    val c = ProjectWrapper.closeCall(id)
+                    log("declineCall=$r closeCall=$c idle=${ProjectWrapper.isCallIdle()}")
                 } catch (_: Throwable) {}
             }
         }
@@ -808,10 +807,8 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
             inviteHandler.post {
                 try {
                     val r = ProjectWrapper.hangupCall(id)
-                    log("hangupCall=$r idle=${ProjectWrapper.isCallIdle()}")
-                    if (!ProjectWrapper.isCallIdle()) {
-                        ProjectWrapper.closeCall(id)
-                    }
+                    val c = ProjectWrapper.closeCall(id)
+                    log("hangupCall=$r closeCall=$c idle=${ProjectWrapper.isCallIdle()}")
                 } catch (_: Throwable) {}
             }
         }
@@ -833,10 +830,6 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         val next = !muted
         muted = next
         _activeCall.update { it?.copy(isMuted = next) }
-        audioCtrlHandler.post {
-            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            try { am?.isMicrophoneMute = next } catch (_: Throwable) {}
-        }
     }
 
     fun toggleSpeaker() {
@@ -901,6 +894,9 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                 }
             }
             if (jniLoaded) ProjectWrapper.setSpeakerphoneOn(on)
+            try {
+                player?.setVolume(if (on) 0.55f else 1.0f)
+            } catch (_: Throwable) {}
         } catch (t: Throwable) {
             log("speaker failed: ${t.message}")
         }
@@ -979,7 +975,6 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                     am.requestAudioFocus(null, AudioManager.STREAM_VOICE_CALL, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                 }
                 am.mode = AudioManager.MODE_IN_COMMUNICATION
-                am.isMicrophoneMute = muted
                 val speakerOn = _activeCall.value?.isSpeakerOn ?: false
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     val targetType = if (speakerOn) {
@@ -1008,7 +1003,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
 
         recThread = Thread({
             try {
-                Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+                Process.setThreadPriority(-19)
             } catch (_: Throwable) {}
             var localRec: AudioRecord? = null
             var aec: AcousticEchoCanceler? = null
@@ -1020,7 +1015,8 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT
                 )
-                val bufSize = maxOf(min, frame * 4)
+                // Match ZangiProxyAudioProducer: use minimum capture buffer to keep AEC delay tight
+                val bufSize = maxOf(min, frame)
                 val rec = AudioRecord(
                     MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                     rate,
@@ -1054,16 +1050,16 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                 log("Recorder started rate=$rate min=$min buf=$bufSize aec=${aec?.enabled} ns=${ns?.enabled}")
                 val buf = ByteArray(frame)
                 val silent = ByteArray(frame)
-                while (audioRunning) {
+                while (audioRunning && rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                     val n = rec.read(buf, 0, frame)
-                    if (n > 0 && callConnected) {
-                        ProjectWrapper.sendAudio(if (muted) silent else buf, n)
-                        txFramesCount++
-                        if (txFramesCount == 1L) log("TX audio flowing (${n}B)")
+                    if (n > 0) {
+                        if (callConnected) {
+                            ProjectWrapper.sendAudio(if (muted) silent else buf, n)
+                            txFramesCount++
+                            if (txFramesCount == 1L) log("TX audio flowing (${n}B)")
+                        }
                     } else if (n < 0) {
                         micReadStatus = "Read($n)"
-                        Thread.sleep(5)
-                    } else {
                         Thread.sleep(5)
                     }
                 }
@@ -1076,11 +1072,11 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                 try { localRec?.stop(); localRec?.release() } catch (_: Throwable) {}
                 if (recorder === localRec) recorder = null
             }
-        }, "BrilliantRecorder").apply { start() }
+        }, "AudioRecorderThread").apply { start() }
 
         playThread = Thread({
             try {
-                Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+                Process.setThreadPriority(-19)
             } catch (_: Throwable) {}
             var localTrk: AudioTrack? = null
             try {
@@ -1089,8 +1085,8 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                     AudioFormat.CHANNEL_OUT_MONO,
                     AudioFormat.ENCODING_PCM_16BIT
                 )
-                // Standard STREAM_VOICE_CALL 4-frame buffer preserves hardware VoIP DSP AEC and prevents underrun repeats
-                val bufSize = maxOf(min, frame * 4)
+                // Match ZangiProxyAudioConsumer: ((rate * 20) / 1000) << 2 == frame * 2
+                val bufSize = maxOf(min, frame * 2)
                 val trk = AudioTrack(
                     AudioManager.STREAM_VOICE_CALL,
                     rate,
@@ -1106,12 +1102,23 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                     updateAudioDiag("Speaker init failed (${trk.state})")
                     return@Thread
                 }
-                trk.play()
-                log("Player started rate=$rate min=$min buf=$bufSize")
+                if (_activeCall.value?.isSpeakerOn == true) {
+                    try { trk.setVolume(0.55f) } catch (_: Throwable) {}
+                }
+                log("Player prepared rate=$rate min=$min buf=$bufSize")
                 val buf = ByteArray(frame)
+                var baseMs = SystemClock.elapsedRealtime()
+                var frameIndex = 0L
                 while (audioRunning) {
                     val n = if (callConnected) ProjectWrapper.getAudio(buf, frame) else 0
+                    if (n == -987) {
+                        log("Player stopped by native sentinel (-987)")
+                        break
+                    }
                     if (n > 0) {
+                        if (trk.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                            trk.play()
+                        }
                         val written = trk.write(buf, 0, minOf(n, frame))
                         if (written < 0) {
                             log("AudioTrack write error=$written")
@@ -1120,8 +1127,21 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                         if (rxFramesCount == 1L) {
                             log("RX audio flowing (${n}B)")
                         }
+                        val elapsed = (SystemClock.elapsedRealtime() - baseMs) - (20L * frameIndex)
+                        if (elapsed < 0L || elapsed > 200L) {
+                            baseMs = SystemClock.elapsedRealtime()
+                            frameIndex = 0L
+                        } else {
+                            val waitMs = 20L - elapsed - 8L
+                            if (waitMs > 0L) {
+                                Thread.sleep(waitMs)
+                            }
+                            frameIndex++
+                        }
                     } else {
-                        Thread.sleep(5)
+                        Thread.sleep(20L)
+                        baseMs = SystemClock.elapsedRealtime()
+                        frameIndex = 0L
                     }
                 }
             } catch (t: Throwable) {
@@ -1131,7 +1151,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                 try { localTrk?.stop(); localTrk?.release() } catch (_: Throwable) {}
                 if (player === localTrk) player = null
             }
-        }, "BrilliantPlayer").apply { start() }
+        }, "AudioConsumerThread").apply { start() }
     }
 
     @Suppress("DEPRECATION")
@@ -1224,9 +1244,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         if (closingId != null && jniLoaded) {
             inviteHandler.post {
                 try {
-                    if (!ProjectWrapper.isCallIdle()) {
-                        ProjectWrapper.closeCall(closingId)
-                    }
+                    ProjectWrapper.closeCall(closingId)
                 } catch (_: Throwable) {}
             }
         }
@@ -1288,6 +1306,12 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                     registrationState = EngineRegistrationState.REGISTERED,
                     statusMessage = "Online & ready for Brilliant Out calls"
                 )
+                inviteHandler.post {
+                    try {
+                        ProjectWrapper.setAppState(true)
+                        ProjectWrapper.onNetChange(1)
+                    } catch (_: Throwable) {}
+                }
             }
             SignalingEventType.reg_event_type_registration_failure -> {
                 registered = false

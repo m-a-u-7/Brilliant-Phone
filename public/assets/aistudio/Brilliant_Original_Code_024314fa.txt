@@ -1,0 +1,1625 @@
+=== Brilliant Connect 3.6.4 আসল decompiled কোড ===
+
+===== brilliant-connect/decompiled-3.6.4/sources/com/beint/project/core/wrapper/ProjectWrapperHolder.java =====
+package com.beint.project.core.wrapper;
+
+import android.content.res.AssetManager;
+import com.beint.project.MainApplication;
+import com.beint.project.unification.utilits.log.Log;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.HashMap;
+import kotlin.jvm.internal.g0;
+import kotlin.jvm.internal.m;
+import org.apache.commons.net.io.Util;
+import ud.t;
+
+/* JADX INFO: loaded from: classes2.dex */
+public final class ProjectWrapperHolder {
+    private static final String DATA_FOLDER;
+    public static final ProjectWrapperHolder INSTANCE = new ProjectWrapperHolder();
+    private static boolean isJniLoaded;
+
+    static {
+        String parent = MainApplication.Companion.getMainContext().getFilesDir().getParent();
+        if (parent == null) {
+            parent = "";
+        }
+        DATA_FOLDER = parent;
+    }
+
+    private ProjectWrapperHolder() {
+    }
+
+    private final void deployCertFile(String str, String str2, AssetManager assetManager) {
+        try {
+            g0 g0Var = g0.f21722a;
+            String str3 = String.format("%s/%s", Arrays.copyOf(new Object[]{str, str2}, 2));
+            m.f(str3, "format(...)");
+            File file = new File(str3);
+            if (file.exists()) {
+                return;
+            }
+            InputStream inputStreamOpen = assetManager.open(str2);
+            m.f(inputStreamOpen, "open(...)");
+            FileOutputStream fileOutputStream = new FileOutputStream(file);
+            byte[] bArr = new byte[Util.DEFAULT_COPY_BUFFER_SIZE];
+            while (true) {
+                int i10 = inputStreamOpen.read(bArr);
+                if (i10 == -1) {
+                    inputStreamOpen.close();
+                    fileOutputStream.flush();
+                    fileOutputStream.close();
+                    return;
+                }
+                fileOutputStream.write(bArr, 0, i10);
+            }
+        } catch (IOException e10) {
+            Log.e(ProjectWrapperHolderKt.TAG, e10.getMessage(), e10);
+        }
+    }
+
+    public final int acceptCall(String str, String str2, String str3, String str4, int i10) {
+        if (isJniLoaded) {
+            return ProjectWrapper.acceptCall(str, str2, str3, str4, i10);
+        }
+        return -6;
+    }
+
+    public final Object blurBitmap(Object obj, int i10, int i11, int i12, int i13, int i14) {
+        if (isJniLoaded) {
+            return ProjectWrapper.blurBitmap(obj, i10, i11, i12, i13, i14);
+        }
+        return null;
+    }
+
+    public final int call(String str, String str2, String str3, String str4, int i10, String str5, String str6, int i11, String str7, String str8, String str9, String str10) {
+        if (isJniLoaded) {
+            return ProjectWrapper.call(str, str2, str3, str4, i10, str5, str6, i11, str7, str8, str9, str10);
+        }
+        return -6;
+    }
+
+    public final int callVoip(String str, String str2, String str3, int i10, String str4, String str5, int i11) {
+        if (isJniLoaded) {
+            return ProjectWrapper.callVoip(str, str2, str3, i10, str4, str5, i11);
+        }
+        return -6;
+    }
+
+    public final void changeRoles(String str) {
+        if (isJniLoaded) {
+            ProjectWrapper.changeRoles(str);
+        }
+    }
+
+    public final int closeCall(String str) {
+        if (isJniLoaded) {
+            return ProjectWrapper.closeCall(str);
+        }
+        return -6;
+    }
+
+    public final void createPcmCertificates(AssetManager assets) {
+        m.g(assets, "assets");
+        String str = DATA_FOLDER;
+        deployCertFile(str, "wscert.pem", assets);
+        deployCertFile(str, "ws_ca.pem", assets);
+        deployCertFile(str, "public.pem", assets);
+        deployCertFile(str, "public-packet.pem", assets);
+    }
+
+    public final int declineCall(String str) {
+        if (isJniLoaded) {
+            return ProjectWrapper.declineCall(str);
+        }
+        return -6;
+    }
+
+    public final int destroyAudioProcess() {
+        if (isJniLoaded) {
+            return ProjectWrapper.destroyAudioProcess();
+        }
+        return -6;
+    }
+
+    public final int getAudio(byte[] bArr, int i10) {
+        if (isJniLoaded) {
+            return ProjectWrapper.getAudio(bArr, i10);
+        }
+        return -6;
+    }
+
+    public final int getAudioBlockCountry() {
+        if (isJniLoaded) {
+            return ProjectWrapper.getAudioBlockCountry();
+        }
+        return -1;
+    }
+
+    public final int getAudioRate() {
+        if (isJniLoaded) {
+            return ProjectWrapper.getAudioRate();
+        }
+        return 16000;
+    }
+
+    public final long getEncriptionKey(boolean z10) {
+        if (isJniLoaded) {
+            return ProjectWrapper.getEncriptionKey(z10);
+        }
+        return -6L;
+    }
+
+    public final String getEngineVersion() {
+        if (!isJniLoaded) {
+            return "";
+        }
+        String engineVersion = ProjectWrapper.getEngineVersion();
+        m.f(engineVersion, "getEngineVersion(...)");
+        return engineVersion;
+    }
+
+    public final long getLastCallTrafficBytes() {
+        if (isJniLoaded) {
+            return ProjectWrapper.getLastCallTrafficBytes();
+        }
+        return -1L;
+    }
+
+    public final long getLastPacketTime() {
+        if (isJniLoaded) {
+            return ProjectWrapper.getLastPacketTime();
+        }
+        return -6L;
+    }
+
+    public final void getTransferFilePaths(HashMap<String, Object> map) {
+        if (isJniLoaded) {
+            ProjectWrapper.getTransferFilePaths(map);
+        }
+    }
+
+    public final String getUrlByType(int i10) {
+        return UrlConfig.INSTANCE.getUrl(i10);
+    }
+
+    public final int hangupCall(String str) {
+        if (isJniLoaded) {
+            return ProjectWrapper.hangupCall(str);
+        }
+        return -6;
+    }
+
+    public final int holdCall(String str, boolean z10) {
+        if (isJniLoaded) {
+            return ProjectWrapper.holdCall(str, z10);
+        }
+        return -6;
+    }
+
+    public final int httpRequest(String str, String str2, String str3) {
+        if (isJniLoaded) {
+            return ProjectWrapper.httpRequest(str, str2, str3);
+        }
+        return -1;
+    }
+
+    public final void init(String str, String str2) {
+        if (isJniLoaded) {
+            ProjectWrapper.init(str, str2);
+        }
+    }
+
+    public final int initAudioProcess(int i10, int i11) {
+        if (isJniLoaded) {
+            return ProjectWrapper.initAudioProcess(i10, i11);
+        }
+        return -6;
+    }
+
+    public final void initVideoSession(int i10, int i11) {
+        if (isJniLoaded) {
+            ProjectWrapper.initVideoSession(i10, i11);
+        }
+    }
+
+    public final boolean isCallIdle() {
+        if (isJniLoaded) {
+            return ProjectWrapper.isCallIdle();
+        }
+        return true;
+    }
+
+    public final int isConnected() {
+        if (isJniLoaded) {
+            return ProjectWrapper.isConnected();
+        }
+        return -6;
+    }
+
+    public final boolean isJniLoaded() {
+        return isJniLoaded;
+    }
+
+    public final void loadJni() {
+        if (isJniLoaded) {
+            return;
+        }
+        synchronized (this) {
+            if (isJniLoaded) {
+                return;
+            }
+            j8.b.a(MainApplication.Companion.getMainContext(), "projectcore");
+            ProjectWrapper.init(DATA_FOLDER, Log.getTodayLogName());
+            isJniLoaded = true;
+            t tVar = t.f27761a;
+        }
+    }
+
+    public final void messageProcessEnd(String str) {
+        if (isJniLoaded) {
+            ProjectWrapper.messageProcessEnd(str);
+        }
+    }
+
+    public final void messageSeenAck(String str) {
+        if (isJniLoaded) {
+            ProjectWrapper.messageSeenAck(str);
+        }
+    }
+
+    public final void onNetChange(int i10) {
+        if (isJniLoaded) {
+            ProjectWrapper.onNetChange(i10);
+        }
+    }
+
+    public final int onVideoPause(boolean z10) {
+        if (isJniLoaded) {
+            return ProjectWrapper.onVideoPause(z10);
+        }
+        return -6;
+    }
+
+    public final int prepareCall(String str, String str2) {
+        if (isJniLoaded) {
+            return ProjectWrapper.prepareCall(str, str2);
+        }
+        return -6;
+    }
+
+    public final int reTrying() {
+        if (isJniLoaded) {
+            return ProjectWrapper.reTrying();
+        }
+        return -6;
+    }
+
+    public final int reconnect(int i10) {
+        if (isJniLoaded) {
+            return ProjectWrapper.reconnect(i10);
+        }
+        return -1;
+    }
+
+    public final void sendActivityNumberList(String str, long j10) {
+        if (isJniLoaded) {
+            ProjectWrapper.sendActivityNumberList(str, j10);
+        }
+    }
+
+    public final int sendAddConfMember(String str) {
+        if (isJniLoaded) {
+            return ProjectWrapper.sendAddConfMember(str);
+        }
+        return -6;
+    }
+
+    public final void sendAudio(byte[] bArr, int i10) {
+        if (isJniLoaded) {
+            ProjectWrapper.sendAudio(bArr, i10);
+        }
+    }
+
+    public final int sendCancelMember(String str) {
+        if (isJniLoaded) {
+            return ProjectWrapper.sendCancelMember(str);
+        }
+        return -6;
+    }
+
+    public final int sendChangeGroupAvatar(String str) {
+        if (isJniLoaded) {
+            return ProjectWrapper.sendChangeGroupAvatar(str);
+        }
+        return -6;
+    }
+
+    public final int sendChangeGroupName(String str) {
+        if (isJniLoaded) {
+            return ProjectWrapper.sendChangeGroupName(str);
+        }
+        return -6;
+    }
+
+    public final int sendChangeInitiatorConference(String str) {
+        if (isJniLoaded) {
+            return ProjectWrapper.sendChangeInitiatorConference(str);
+        }
+        return -6;
+    }
+
+    public final void sendChangeRoleAndLeave(String str) {
+        if (isJniLoaded) {
+            ProjectWrapper.sendChangeRoleAndLeave(str);
+        }
+    }
+
+    public final int sendChatGroupINFO(String str) {
+        if (isJniLoaded) {
+            return ProjectWrapper.sendChatGroupINFO(str);
+        }
+        return -6;
+    }
+
+    public final int sendConfCallExistenceInGroup(String str) {
+        if (isJniLoaded) {
+            return ProjectWrapper.sendCancelMember(str);
+        }
+        return -6;
+    }
+
+    public final int sendCreateConference(String str, boolean z10) {
+        if (isJniLoaded) {
+            return ProjectWrapper.sendCreateConference(str, z10);
+        }
+        return -6;
+    }
+
+    public final int sendCreateGroup(String str) {
+        if (isJniLoaded) {
+            return ProjectWrapper.sendCreateGroup(str);
+        }
+        return -6;
+    }
+
+    public final void sendDeleteSupperGroup(String str) {
+        if (isJniLoaded) {
+            ProjectWrapper.sendDeleteSupperGroup(str);
+        }
+    }
+
+    public final int sendDeliveryForMyMessageFromOtherDevice(String str) {
+        if (isJniLoaded) {
+            return ProjectWrapper.sendDeliveryForMyMessageFromOtherDevice(str);
+        }
+        return -6;
+    }
+
+    public final void sendDeliveryMessage(String str) {
+        if (isJniLoaded) {
+            ProjectWrapper.sendDeliveryMessage(str);
+        }
+    }
+
+    public final int sendDtmf(String str, String str2) {
+        if (isJniLoaded) {
+            return ProjectWrapper.sendDtmf(str, str2);
+        }
+        return -6;
+    }
+
+    public final int sendInviteMembersToJoinGroup(String str) {
+        if (isJniLoaded) {
+            return ProjectWrapper.sendInviteMembersToJoinGroup(str);
+        }
+        return -6;
+    }
+
+    public final int sendJoinGroup(String str) {
+        if (isJniLoaded) {
+            return ProjectWrapper.sendJoinGroup(str);
+        }
+        return -6;
+    }
+
+    public final int sendKickMemberFromGroup(String str) {
+        if (isJniLoaded) {
+            return ProjectWrapper.sendKickMemberFromGroup(str);
+        }
+        return -6;
+    }
+
+    public final int sendLeaveFromGroup(String str) {
+        if (isJniLoaded) {
+            return ProjectWrapper.sendLeaveFromGroup(str);
+        }
+        return -6;
+    }
+
+    public final int sendMessage(byte[] bArr, byte[] bArr2) {
+        if (isJniLoaded) {
+            return ProjectWrapper.sendMessage(bArr, bArr2);
+        }
+        return -5;
+    }
+
+    public final void sendMessageBatch(HashMap<String, String> map) {
+        if (isJniLoaded) {
+            ProjectWrapper.sendMessageBatch(map);
+        }
+    }
+
+    public final void sendMessageSeen(String str) {
+        if (isJniLoaded) {
+            ProjectWrapper.sendMessageSeen(str);
+        }
+    }
+
+    public final int sendOutSms(byte[] bArr) {
+        if (isJniLoaded) {
+            return ProjectWrapper.sendOutSms(bArr);
+        }
+        return -5;
+    }
+
+    public final int sendPartMessage(String str) {
+        if (isJniLoaded) {
+            return ProjectWrapper.sendPartMessage(str);
+        }
+        return -6;
+    }
+
+    public final void sendServiceCall(String msgId, String msgInfo, int i10) {
+        m.g(msgId, "msgId");
+        m.g(msgInfo, "msgInfo");
+        if (isJniLoaded) {
+            Log.i(ProjectWrapperHolderKt.TAG, "sendServiceCall msgId = " + msgId + " msgInfo = " + msgInfo + ", command = " + i10);
+            ProjectWrapper.sendServiceCall(msgId, msgInfo, i10);
+        }
+    }
+
+    public final int sendStatusNumberList(String str) {
+        if (isJniLoaded) {
+            return ProjectWrapper.sendStatusNumberList(str);
+        }
+        return -6;
+    }
+
+    public final int sendTyping(String str, int i10) {
+        if (isJniLoaded) {
+            return ProjectWrapper.sendTyping(str, i10);
+        }
+        return -6;
+    }
+
+    public final int sendUserStatus(String str) {
+        if (isJniLoaded) {
+            return ProjectWrapper.sendUserStatus(str);
+        }
+        return -6;
+    }
+
+    public final int sendVideo(byte[] bArr, int i10, int i11, int i12, int i13) {
+        if (isJniLoaded) {
+            return ProjectWrapper.sendVideo(bArr, i10, i11, i12, i13);
+        }
+        return -6;
+    }
+
+    public final int sendVideoBuf(int i10, int i11, ByteBuffer byteBuffer, int i12, ByteBuffer byteBuffer2, int i13, ByteBuffer byteBuffer3, int i14, int i15) {
+        if (isJniLoaded) {
+            return ProjectWrapper.sendVideoBuf(i10, i11, byteBuffer, i12, byteBuffer2, i13, byteBuffer3, i14, i15);
+        }
+        return -6;
+    }
+
+    public final int setAppState(boolean z10) {
+        if (!isJniLoaded) {
+            return -6;
+        }
+        Log.i(ProjectWrapperHolderKt.TAG, "BG -> setAppState " + z10);
+        return ProjectWrapper.setAppState(z10);
+    }
+
+    public final void setJniLoaded(boolean z10) {
+        isJniLoaded = z10;
+    }
+
+    public final int setSpeakerphoneOn(boolean z10) {
+        if (isJniLoaded) {
+            return ProjectWrapper.setSpeakerphoneOn(z10);
+        }
+        return -6;
+    }
+
+    public final int setVideoHandler(ProxyVideoConsumerCallback proxyVideoConsumerCallback) {
+        if (isJniLoaded) {
+            return ProjectWrapper.setVideoHandler(proxyVideoConsumerCallback);
+        }
+        return -6;
+    }
+
+    public final int start(String str, int i10, String str2, String str3, String str4, String str5, String str6, String str7, String str8, String str9, String str10, String str11, String str12, int i11, int i12, int i13, int i14, int i15) {
+        if (!isJniLoaded) {
+            return -6;
+        }
+        int iStart = ProjectWrapper.start(str, i10, str2, str3, str4, str5, str6, str7, str8, str9, str10, str11, str12, i11, i12, i13, i14, i15);
+        if (Log.isDebugMode().booleanValue()) {
+            startLogs();
+        }
+        return iStart;
+    }
+
+    public final void startLogs() {
+        if (isJniLoaded) {
+            ProjectWrapper.startLogs();
+        }
+    }
+
+    public final int startVideo() {
+        if (isJniLoaded) {
+            return ProjectWrapper.startVideo();
+        }
+        return -6;
+    }
+
+    public final int stop() {
+        if (isJniLoaded) {
+            return ProjectWrapper.stop();
+        }
+        return -6;
+    }
+
+    public final int stopVideo() {
+        if (isJniLoaded) {
+            return ProjectWrapper.stopVideo();
+        }
+        return -6;
+    }
+
+    public final int trying(String str, String str2, String str3, String str4, int i10) {
+        if (isJniLoaded) {
+            return ProjectWrapper.trying(str, str2, str3, str4, i10);
+        }
+        return -6;
+    }
+
+    public final int unRegister(boolean z10) {
+        if (isJniLoaded) {
+            return ProjectWrapper.unRegister(z10);
+        }
+        return -6;
+    }
+
+    public final int videoOn(boolean z10) {
+        if (isJniLoaded) {
+            return ProjectWrapper.videoOn(z10);
+        }
+        return -6;
+    }
+}
+
+===== brilliant-connect/decompiled-3.6.4/sources/com/beint/project/core/wrapper/RegistrationSession.java =====
+package com.beint.project.core.wrapper;
+
+import android.content.pm.PackageManager;
+import com.beint.project.MainApplication;
+import com.beint.project.core.configfile.UrlConfigType;
+import com.beint.project.core.managers.DeviceManager;
+import com.beint.project.unification.utilits.log.Log;
+
+/* JADX INFO: loaded from: classes2.dex */
+public class RegistrationSession {
+    private static final String TAG = "com.beint.project.core.wrapper.RegistrationSession";
+
+    public synchronized boolean reconnect(int i10) {
+        boolean z10;
+        String str = TAG;
+        Log.i(str, "!!!!!AppWrapper.reconnect start");
+        z10 = ProjectWrapperHolder.INSTANCE.reconnect(i10) > 0;
+        Log.i(str, "!!!!!AppWrapper.reconnect end result=" + z10);
+        return z10;
+    }
+
+    public synchronized boolean start(String str, int i10, String str2, String str3, String str4, String str5, String str6, int i11, int i12, boolean z10, boolean z11, boolean z12) {
+        String str7;
+        int iStart;
+        Log.i(TAG, "bkMode=" + z12);
+        try {
+            MainApplication.Companion companion = MainApplication.Companion;
+            str7 = companion.getMainContext().getPackageManager().getPackageInfo(companion.getMainContext().getPackageName(), 0).versionName;
+        } catch (PackageManager.NameNotFoundException e10) {
+            e10.printStackTrace();
+            str7 = "";
+        }
+        ProjectWrapperHolder projectWrapperHolder = ProjectWrapperHolder.INSTANCE;
+        iStart = projectWrapperHolder.start(str, i10, str2, str3, str4, str5, str6, "", projectWrapperHolder.getEngineVersion(), DeviceManager.INSTANCE.getModelSDKString(), str7, projectWrapperHolder.getUrlByType(UrlConfigType.PREFIX.ordinal()), projectWrapperHolder.getUrlByType(UrlConfigType.PROTIME_SIP.ordinal()), i11, i12, z10 ? 1 : 0, z11 ? 1 : 0, z12 ? 1 : 0);
+        Log.d(TAG, "start result is" + iStart);
+        return iStart == 0;
+    }
+
+    public boolean stop() {
+        int iStop = ProjectWrapperHolder.INSTANCE.stop();
+        ProjectWrapper.InviteHandlerThread.stopHandler();
+        Log.d(TAG, "stop result is" + iStop);
+        return iStop == 0;
+    }
+
+    public synchronized void unRegister(boolean z10) {
+        Log.i(TAG, "!!!!!AppWrapper.unRegister");
+        ProjectWrapperHolder.INSTANCE.unRegister(z10);
+    }
+}
+
+===== brilliant-connect/decompiled-3.6.4/sources/com/beint/project/core/wrapper/CallSession.java =====
+package com.beint.project.core.wrapper;
+
+import com.beint.project.core.model.contact.ContactNumber;
+import com.beint.project.core.services.impl.ContactsManager;
+import com.beint.project.core.services.impl.StorageService;
+import com.beint.project.core.services.impl.ZangiNetworkService;
+import com.beint.project.core.signal.InviteState;
+import com.beint.project.unification.profile.ZProfileManager;
+import com.beint.project.unification.utilits.log.Log;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import kotlin.jvm.internal.m;
+
+/* JADX INFO: loaded from: classes2.dex */
+public final class CallSession {
+    public static final int AUDIO_FRAME_COUNT = 2;
+    public static final Companion Companion = new Companion(null);
+
+    /* JADX INFO: renamed from: id, reason: collision with root package name */
+    private String f10459id;
+    private AtomicBoolean isClosed;
+    private boolean isConference;
+    private AtomicBoolean isFromPush;
+    private boolean isInitializedByMy;
+    private AtomicBoolean isVoip;
+    private String secondId;
+
+    public static final class Companion {
+        private Companion() {
+        }
+
+        public /* synthetic */ Companion(kotlin.jvm.internal.g gVar) {
+            this();
+        }
+    }
+
+    public CallSession() {
+        this.isVoip = new AtomicBoolean(false);
+        this.isClosed = new AtomicBoolean(false);
+        this.isFromPush = new AtomicBoolean(false);
+        this.f10459id = UUID.randomUUID().toString();
+    }
+
+    private final String getActualId() {
+        String str = this.secondId;
+        return str != null ? str : this.f10459id;
+    }
+
+    public final void accept(String str, String str2) {
+        if (this.isFromPush.get()) {
+            return;
+        }
+        ProjectWrapper.InviteHandlerThread.getHandler().acceptCallHandler(str, str2, getActualId(), ZangiNetworkService.INSTANCE.getLastIpAddress(), false);
+    }
+
+    /* JADX WARN: Code duplicated, block: B:19:0x00a9  */
+    /* JADX WARN: Code duplicated, block: B:22:? A[RETURN, SYNTHETIC] */
+    public final boolean callAudio(String str, String str2, String str3, String str4, int i10, String str5) {
+        String str6;
+        String str7;
+        String str8;
+        String firstName;
+        String lastName;
+        String hash;
+        Log.i("CallControlModel", "callAudio     " + this.isVoip.get());
+        if (this.isVoip.get()) {
+            return ProjectWrapper.callVoip_(str, "audio", str2, 2, getActualId(), str4, i10) == 0;
+        }
+        ContactNumber contactNumber = StorageService.INSTANCE.getContactNumber(str, null);
+        if (contactNumber == null || contactNumber.isSyncProfile()) {
+            if (contactNumber == null) {
+                ZProfileManager zProfileManager = ZProfileManager.INSTANCE;
+                firstName = zProfileManager.getProfile().getFirstName();
+                lastName = zProfileManager.getProfile().getLastName();
+                hash = zProfileManager.getProfile().getHash();
+            } else {
+                str6 = null;
+                str7 = null;
+                str8 = null;
+            }
+            if (ProjectWrapper.call_(str, "audio", str2, str3, 2, getActualId(), str4, i10, str5, str6, str7, str8) == 0) {
+                return true;
+            }
+            return false;
+        }
+        ZProfileManager zProfileManager2 = ZProfileManager.INSTANCE;
+        firstName = zProfileManager2.getProfile().getFirstName();
+        lastName = zProfileManager2.getProfile().getLastName();
+        hash = zProfileManager2.getProfile().getHash();
+        str8 = hash;
+        str6 = firstName;
+        str7 = lastName;
+        if (ProjectWrapper.call_(str, "audio", str2, str3, 2, getActualId(), str4, i10, str5, str6, str7, str8) == 0) {
+            return true;
+        }
+        return false;
+    }
+
+    /* JADX WARN: Code duplicated, block: B:18:0x0092  */
+    /* JADX WARN: Code duplicated, block: B:21:0x00ad  */
+    /* JADX WARN: Code duplicated, block: B:24:0x00c7 A[ORIG_RETURN, RETURN] */
+    /* JADX WARN: Code duplicated, block: B:27:? A[RETURN, SYNTHETIC] */
+    public final boolean callAudioVideo(String str, String str2, String str3, String str4, int i10, String str5, boolean z10) {
+        String str6;
+        String str7;
+        String str8;
+        String firstName;
+        String lastName;
+        String hash;
+        Log.i("CallControlModel", "callAudioVideo      " + this.isVoip.get());
+        if (this.isVoip.get()) {
+            return ProjectWrapper.callVoip_(str, "audio", str2, 2, getActualId(), str4, i10) == 0;
+        }
+        ContactNumber contactNumber = StorageService.INSTANCE.getContactNumber(str, null);
+        if (contactNumber == null || contactNumber.isSyncProfile()) {
+            if (contactNumber == null) {
+                ZProfileManager zProfileManager = ZProfileManager.INSTANCE;
+                firstName = zProfileManager.getProfile().getFirstName();
+                lastName = zProfileManager.getProfile().getLastName();
+                hash = zProfileManager.getProfile().getHash();
+            } else {
+                str6 = null;
+                str7 = null;
+                str8 = null;
+            }
+            if (z10) {
+                if (ProjectWrapper.call_(str, "video", str2, str3, 2, getActualId(), str4, i10, str5, str6, str7, str8) != 0) {
+                    return false;
+                }
+            } else if (ProjectWrapper.call_(str, "audio", str2, str3, 2, getActualId(), str4, i10, str5, str6, str7, str8) != 0) {
+                return false;
+            }
+            return true;
+        }
+        ZProfileManager zProfileManager2 = ZProfileManager.INSTANCE;
+        firstName = zProfileManager2.getProfile().getFirstName();
+        lastName = zProfileManager2.getProfile().getLastName();
+        hash = zProfileManager2.getProfile().getHash();
+        str8 = hash;
+        str6 = firstName;
+        str7 = lastName;
+        if (z10) {
+            if (ProjectWrapper.call_(str, "video", str2, str3, 2, getActualId(), str4, i10, str5, str6, str7, str8) != 0) {
+                return false;
+            }
+        } else if (ProjectWrapper.call_(str, "audio", str2, str3, 2, getActualId(), str4, i10, str5, str6, str7, str8) != 0) {
+            return false;
+        }
+        return true;
+    }
+
+    public final void closeCall() {
+        if (this.isFromPush.get()) {
+            return;
+        }
+        Log.i("InviteSession", "InviteSession closeCall");
+        Log.i("InviteSession", "InviteSession closeCall return value" + ProjectWrapper.closeCall_(getActualId()));
+        ContactsManager contactsManager = ContactsManager.INSTANCE;
+        if (contactsManager.isPendingUserStatusRequest()) {
+            contactsManager.setPendingUserStatusRequest(false);
+            contactsManager.requestUsersStatus();
+        }
+    }
+
+    public final boolean closeCallWoUi() {
+        Log.i("InviteSession", "InviteSession closeCallWoUi");
+        Log.i("InviteSession", "InviteSession closeCallWoUi return value" + ProjectWrapper.closeCallWoUi(this.f10459id));
+        return true;
+    }
+
+    public final void declineCall() {
+        if (this.isFromPush.get()) {
+            return;
+        }
+        ProjectWrapper.declineCall_(getActualId(), false);
+    }
+
+    public final boolean fail(InviteState inviteState, boolean z10) {
+        return ProjectWrapper.failCall(inviteState, z10, getActualId()) == 0;
+    }
+
+    public final String getId() {
+        return this.f10459id;
+    }
+
+    public final String getSecondId() {
+        return this.secondId;
+    }
+
+    public final void hangup() {
+        if (this.isFromPush.get()) {
+            return;
+        }
+        Log.i("InviteSession", "InviteSession hangup");
+        int iHangupCall_ = ProjectWrapper.hangupCall_(getActualId());
+        ContactsManager contactsManager = ContactsManager.INSTANCE;
+        if (contactsManager.isPendingUserStatusRequest()) {
+            contactsManager.setPendingUserStatusRequest(false);
+            contactsManager.requestUsersStatus();
+        }
+        Log.i("InviteSession", "InviteSession hangup return value" + iHangupCall_);
+    }
+
+    public final boolean hold() {
+        return ProjectWrapper.holdCall_(getActualId(), true) == 0;
+    }
+
+    public final AtomicBoolean isClosed() {
+        return this.isClosed;
+    }
+
+    public final boolean isConference() {
+        return this.isConference;
+    }
+
+    public final AtomicBoolean isFromPush() {
+        return this.isFromPush;
+    }
+
+    public final boolean isInitializedByMy() {
+        return this.isInitializedByMy;
+    }
+
+    public final AtomicBoolean isVoip() {
+        return this.isVoip;
+    }
+
+    public final boolean resume() {
+        return ProjectWrapper.holdCall_(getActualId(), false) == 0;
+    }
+
+    public final boolean sendDTMF(String str) {
+        return ProjectWrapperHolder.INSTANCE.sendDtmf(getActualId(), str) == 0;
+    }
+
+    public final void setClosed(AtomicBoolean atomicBoolean) {
+        m.g(atomicBoolean, "<set-?>");
+        this.isClosed = atomicBoolean;
+    }
+
+    public final void setConference(boolean z10) {
+        this.isConference = z10;
+    }
+
+    public final void setFromPush(AtomicBoolean atomicBoolean) {
+        m.g(atomicBoolean, "<set-?>");
+        this.isFromPush = atomicBoolean;
+    }
+
+    public final void setId(String str) {
+        this.f10459id = str;
+    }
+
+    public final void setInitializedByMy(boolean z10) {
+        this.isInitializedByMy = z10;
+    }
+
+    public final void setSecondId(String str) {
+        this.secondId = str;
+    }
+
+    public final void setVoip(AtomicBoolean atomicBoolean) {
+        m.g(atomicBoolean, "<set-?>");
+        this.isVoip = atomicBoolean;
+    }
+
+    public final void trying(String str, String str2, String str3) {
+        if (this.isFromPush.get()) {
+            return;
+        }
+        ProjectWrapper.trying_(getActualId(), str, str2, str3);
+    }
+
+    public CallSession(String str) {
+        this.isVoip = new AtomicBoolean(false);
+        this.isClosed = new AtomicBoolean(false);
+        this.isFromPush = new AtomicBoolean(false);
+        this.f10459id = str;
+        if (str == null) {
+            this.f10459id = UUID.randomUUID().toString();
+        }
+    }
+}
+
+===== brilliant-connect/decompiled-3.6.4/sources/com/beint/project/core/media/ZangiProxyAudioProducer.java =====
+package com.beint.project.core.media;
+
+import android.media.AudioRecord;
+import android.os.Process;
+import androidx.core.app.b;
+import com.beint.project.MainActivity;
+import com.beint.project.MainApplication;
+import com.beint.project.core.managers.AudioRecordManager;
+import com.beint.project.core.managers.DeviceManager;
+import com.beint.project.core.wrapper.ProxyAudioProducer;
+import com.beint.project.unification.utilits.log.Log;
+import com.fasterxml.jackson.core.util.MinimalPrettyPrinter;
+import java.nio.ByteBuffer;
+
+/* JADX INFO: loaded from: classes2.dex */
+public class ZangiProxyAudioProducer extends ZangiProxyPlugin {
+    private static final float AUDIO_BUFFER_FACTOR = 2.0f;
+    private static final int AUDIO_DEFAULT_BUFFER_SIZE = 6200;
+    private static final int AUDIO_MIN_VALID_BUFFER_SIZE = 4096;
+    private static final String TAG = "com.beint.project.core.media.ZangiProxyAudioProducer";
+    private int mAudioFrameLength;
+    private AudioRecord mAudioRecord;
+    private int mChannels;
+    private boolean mHasBuiltInAEC;
+    private boolean mOnMute;
+    private final ProxyAudioProducer mProducer;
+    private int mPtime;
+    private int mRate;
+    private boolean mRoutingChanged;
+    Runnable recorderRunnable;
+    private Thread recorderThread;
+
+    public ZangiProxyAudioProducer(ProxyAudioProducer proxyAudioProducer) {
+        super(proxyAudioProducer);
+        this.mPtime = 20;
+        this.mRate = 16000;
+        this.mChannels = 1;
+        this.recorderRunnable = new Runnable() { // from class: com.beint.project.core.media.ZangiProxyAudioProducer.1
+            @Override // java.lang.Runnable
+            public void run() {
+                Log.i(ZangiProxyAudioProducer.TAG, "===== Audio Recorder Thread (Start) =====");
+                Process.setThreadPriority(-19);
+                int i10 = ZangiProxyAudioProducer.this.mAudioFrameLength;
+                byte[] bArr = new byte[i10];
+                int i11 = ZangiProxyAudioProducer.this.mAudioFrameLength;
+                byte[] bArr2 = new byte[i11];
+                ZangiProxyAudioProducer.this.mAudioRecord.startRecording();
+                if (ZangiProxyAudioProducer.this.mAudioRecord.getRecordingState() == 3) {
+                    long j10 = 0;
+                    while (ZangiProxyAudioProducer.this.mStarted) {
+                        try {
+                            ByteBuffer byteBufferAllocateDirect = ByteBuffer.allocateDirect(ZangiProxyAudioProducer.this.mAudioFrameLength);
+                            if (ZangiProxyAudioProducer.this.mAudioRecord.read(byteBufferAllocateDirect, ZangiProxyAudioProducer.this.mAudioFrameLength) > 0) {
+                                if (ZangiProxyAudioProducer.this.mPaused) {
+                                    long j11 = 1 + j10;
+                                    try {
+                                        if (j10 % 100 == 0) {
+                                            ZangiProxyAudioProducer.this.mProducer.push(bArr, i10);
+                                        } else {
+                                            Log.i(ZangiProxyAudioProducer.TAG, "===== Audio Recorder ooops =====");
+                                        }
+                                        j10 = j11;
+                                    } catch (Exception e10) {
+                                        e = e10;
+                                        j10 = j11;
+                                        Log.e(ZangiProxyAudioProducer.TAG, e.getMessage());
+                                    }
+                                } else if (ZangiProxyAudioProducer.this.mOnMute) {
+                                    ZangiProxyAudioProducer.this.mProducer.push(bArr, i10);
+                                } else {
+                                    byteBufferAllocateDirect.get(bArr2, 0, i11);
+                                    ZangiProxyAudioProducer.this.mProducer.push(bArr2, i11);
+                                }
+                            }
+                        } catch (Exception e11) {
+                            e = e11;
+                        }
+                    }
+                } else {
+                    Log.i(ZangiProxyAudioProducer.TAG, "===== Audio Recorder state = " + ZangiProxyAudioProducer.this.mAudioRecord.getRecordingState() + " =====");
+                }
+                if (ZangiProxyAudioProducer.this.mAudioRecord != null) {
+                    try {
+                        ZangiProxyAudioProducer.this.mAudioRecord.stop();
+                        ZangiProxyAudioProducer.this.mAudioRecord.release();
+                    } catch (Exception e12) {
+                        Log.e(ZangiProxyAudioProducer.TAG, e12.getMessage());
+                    }
+                    ZangiProxyAudioProducer.this.mAudioRecord = null;
+                }
+                Log.i(ZangiProxyAudioProducer.TAG, "===== Audio Record Thread (Stop) =====");
+            }
+        };
+        this.mProducer = proxyAudioProducer;
+        this.mOnMute = false;
+        this.mHasBuiltInAEC = false;
+    }
+
+    private int fillPushBuffer() {
+        Log.d(TAG, "fillPushBuffer");
+        return 0;
+    }
+
+    private int pauseCallback() {
+        Log.d(TAG, "pauseCallback");
+        setOnPause(true);
+        return 0;
+    }
+
+    private synchronized int prepare() {
+        if (this.mPrepared) {
+            Log.e(TAG, "already prepared " + this.mSipSessionId);
+            return -1;
+        }
+        int rate = this.mProducer.getRate();
+        this.mRate = rate;
+        int minBufferSize = AudioRecord.getMinBufferSize(rate, 16, 2);
+        this.mAudioFrameLength = ((this.mRate * this.mPtime) / 1000) << 1;
+        try {
+            MainActivity.Companion companion = MainActivity.Companion;
+            if (companion.getInstance() != null && companion.getInstance().get() != null && androidx.core.content.a.a(MainApplication.Companion.getMainContext(), "android.permission.RECORD_AUDIO") == -1) {
+                b.y(companion.getInstance().get(), new String[]{"android.permission.RECORD_AUDIO"}, 2);
+            }
+            AudioRecord audioRecord = new AudioRecord(7, this.mRate, 16, 2, minBufferSize);
+            this.mAudioRecord = audioRecord;
+            AudioRecordManager.INSTANCE.setAudioRecords(audioRecord);
+            if (this.mAudioRecord.getState() == 1) {
+                this.mPrepared = true;
+                return 0;
+            }
+            Log.e(TAG, "prepare(" + this.mAudioRecord.getState() + ") failed " + this.mSipSessionId);
+            this.mPrepared = false;
+            return -1;
+        } catch (IllegalArgumentException e10) {
+            Log.e(TAG, "prepare error e = " + e10.getLocalizedMessage() + MinimalPrettyPrinter.DEFAULT_ROOT_VALUE_SEPARATOR + this.mSipSessionId);
+            this.mPrepared = false;
+            return -1;
+        }
+    }
+
+    private synchronized void unprepare() {
+        this.mPrepared = false;
+        this.mProducer.destroyAEC();
+    }
+
+    public void changeRoute(int i10) {
+        this.mProducer.initAEC(this.mAudioFrameLength, i10);
+    }
+
+    public boolean isOnMute() {
+        return this.mOnMute;
+    }
+
+    public boolean onVolumeChanged(boolean z10) {
+        return true;
+    }
+
+    public int prepareCallback(int i10) {
+        this.mProducer.initAEC(this.mAudioFrameLength, i10);
+        Log.d(TAG, "prepareCallback()");
+        return prepare();
+    }
+
+    public void setOnMute(boolean z10) {
+        this.mOnMute = z10;
+    }
+
+    public void setOnPause(boolean z10) {
+        if (this.mPaused == z10) {
+            return;
+        }
+        this.mPaused = z10;
+    }
+
+    public void setSpeakerphoneOn() {
+        Log.d(TAG, "setSpeakerphoneOn(true)");
+        if (DeviceManager.INSTANCE.isAudioRecreateRequired() && this.mPrepared) {
+            this.mRoutingChanged = true;
+        }
+    }
+
+    public int startCallback() {
+        Log.d(TAG, "startCallback");
+        if (!this.mPrepared || this.mAudioRecord == null) {
+            return -1;
+        }
+        this.mStarted = true;
+        Thread thread = new Thread(this.recorderRunnable, "Audio Recorder Thread");
+        this.recorderThread = thread;
+        thread.start();
+        return 0;
+    }
+
+    public int stopCallback() {
+        Log.d(TAG, "stopCallback " + this.mSipSessionId);
+        this.mStarted = false;
+        unprepare();
+        return -1;
+    }
+}
+
+===== brilliant-connect/decompiled-3.6.4/sources/com/beint/project/core/media/ZangiProxyAudioConsumer.java =====
+package com.beint.project.core.media;
+
+import android.media.AudioManager;
+import android.media.AudioTrack;
+import android.os.Process;
+import android.os.SystemClock;
+import com.beint.project.core.managers.AudioRecordManager;
+import com.beint.project.core.managers.DeviceManager;
+import com.beint.project.core.managers.SystemServiceManager;
+import com.beint.project.core.services.impl.MediaRoutingService;
+import com.beint.project.core.services.impl.ZangiConfigurationService;
+import com.beint.project.core.utils.ZangiConfigurationEntry;
+import com.beint.project.core.wrapper.ProxyAudioConsumer;
+import com.beint.project.unification.utilits.log.Log;
+
+/* JADX INFO: loaded from: classes2.dex */
+public class ZangiProxyAudioConsumer extends ZangiProxyPlugin {
+    private static final int AUDIO_STREAM_TYPE = 0;
+    private static final String TAG = "com.beint.project.core.media.ZangiProxyAudioConsumer";
+    private final Object audioTrackLock;
+    private boolean mAec;
+    private AudioTrack mAudioTrack;
+    private int mBufferSize;
+    private int mChannels;
+    private final ProxyAudioConsumer mConsumer;
+    private Thread mConsumerThread;
+    private boolean mIsInit;
+    private int mPtime;
+    private int mRate;
+    private boolean mRoutingChanged;
+    private Runnable mRunnablePlayer;
+
+    public ZangiProxyAudioConsumer(ProxyAudioConsumer proxyAudioConsumer) {
+        super(proxyAudioConsumer);
+        this.audioTrackLock = new Object();
+        this.mPtime = 20;
+        this.mRate = 16000;
+        this.mChannels = 1;
+        this.mIsInit = false;
+        this.mRunnablePlayer = new Runnable() { // from class: com.beint.project.core.media.ZangiProxyAudioConsumer.1
+            /* JADX WARN: Code duplicated, block: B:103:0x0174 A[EXC_TOP_SPLITTER, SYNTHETIC] */
+            /* JADX WARN: Code duplicated, block: B:107:0x00a0 A[EXC_TOP_SPLITTER, SYNTHETIC] */
+            /* JADX WARN: Code duplicated, block: B:109:0x00d6 A[EXC_TOP_SPLITTER, SYNTHETIC] */
+            /* JADX WARN: Code duplicated, block: B:117:0x0075 A[SYNTHETIC] */
+            /* JADX WARN: Code duplicated, block: B:118:0x00bd A[SYNTHETIC] */
+            /* JADX WARN: Code duplicated, block: B:119:0x0099 A[SYNTHETIC] */
+            /* JADX WARN: Code duplicated, block: B:120:0x016d A[SYNTHETIC] */
+            /* JADX WARN: Code duplicated, block: B:121:0x00bf A[SYNTHETIC] */
+            /* JADX WARN: Code duplicated, block: B:15:0x0067  */
+            /* JADX WARN: Code duplicated, block: B:18:0x008f  */
+            /* JADX WARN: Code duplicated, block: B:69:0x0141 A[Catch: all -> 0x0154, InterruptedException -> 0x0156, TRY_LEAVE, TryCatch #0 {InterruptedException -> 0x0156, blocks: (B:67:0x0133, B:69:0x0141), top: B:96:0x0133, outer: #3 }] */
+            /* JADX WARN: Code duplicated, block: B:96:0x0133 A[EXC_TOP_SPLITTER, SYNTHETIC] */
+            /* JADX WARN: Code duplicated, block: B:98:0x00cc A[EXC_TOP_SPLITTER, SYNTHETIC] */
+            @Override // java.lang.Runnable
+            public void run() {
+                int iPull;
+                long jElapsedRealtime;
+                Log.d(ZangiProxyAudioConsumer.TAG, "===== Audio Player Thread (Start) =====");
+                Process.setThreadPriority(-19);
+                int i10 = ((ZangiProxyAudioConsumer.this.mRate * ZangiProxyAudioConsumer.this.mPtime) / 1000) << 1;
+                byte[] bArr = new byte[i10];
+                long jElapsedRealtime2 = SystemClock.elapsedRealtime();
+                long j10 = 0;
+                while (ZangiProxyAudioConsumer.this.mValid && ZangiProxyAudioConsumer.this.mStarted && ZangiProxyAudioConsumer.this.mAudioTrack != null) {
+                    if (ZangiProxyAudioConsumer.this.mRoutingChanged) {
+                        Log.d(ZangiProxyAudioConsumer.TAG, "Routing changed: restart() player");
+                        ZangiProxyAudioConsumer.this.mRoutingChanged = false;
+                        ZangiProxyAudioConsumer.this.unprepare();
+                        if (ZangiProxyAudioConsumer.this.prepare() != 0) {
+                            break;
+                        }
+                        iPull = ZangiProxyAudioConsumer.this.mConsumer.pull(bArr, i10);
+                        if (iPull == -987) {
+                            Log.e(ZangiProxyAudioConsumer.TAG, "Audio Player Thread read bytes count = " + iPull);
+                            break;
+                        }
+                        if (ZangiProxyAudioConsumer.this.mPaused) {
+                            synchronized (ZangiProxyAudioConsumer.this.audioTrackLock) {
+                                try {
+                                    ZangiProxyAudioConsumer.this.audioTrackLock.wait(20L);
+                                } catch (InterruptedException e10) {
+                                    Log.e(ZangiProxyAudioConsumer.TAG, e10.getMessage(), e10);
+                                }
+                            }
+                        } else if (iPull > 0) {
+                            if (ZangiProxyAudioConsumer.this.mAudioTrack.getPlayState() != 3) {
+                                try {
+                                    try {
+                                        ZangiProxyAudioConsumer.this.mAudioTrack.play();
+                                        synchronized (this) {
+                                            notifyAll();
+                                        }
+                                    } catch (Exception e11) {
+                                        Log.i(ZangiProxyAudioConsumer.TAG, "mRunnablePlayer error message = " + e11.getMessage());
+                                        synchronized (this) {
+                                            notifyAll();
+                                        }
+                                    }
+                                } catch (Throwable th) {
+                                    synchronized (this) {
+                                        notifyAll();
+                                        throw th;
+                                    }
+                                }
+                            }
+                            try {
+                                ZangiProxyAudioConsumer.this.mAudioTrack.write(bArr, 0, iPull);
+                            } catch (Exception e12) {
+                                Log.e(ZangiProxyAudioConsumer.TAG, e12.getLocalizedMessage());
+                            }
+                            jElapsedRealtime = (SystemClock.elapsedRealtime() - jElapsedRealtime2) - (20 * j10);
+                            synchronized (ZangiProxyAudioConsumer.this.audioTrackLock) {
+                                try {
+                                    if (((long) ZangiProxyAudioConsumer.this.mPtime) - jElapsedRealtime > 8) {
+                                        ZangiProxyAudioConsumer.this.audioTrackLock.wait((((long) ZangiProxyAudioConsumer.this.mPtime) - jElapsedRealtime) - 8);
+                                    }
+                                } catch (InterruptedException e13) {
+                                    Log.e(ZangiProxyAudioConsumer.TAG, e13.getMessage(), e13);
+                                    ZangiProxyAudioConsumer.this.unprepare();
+                                    Log.d(ZangiProxyAudioConsumer.TAG, "===== Audio Player Thread (Stop) =====");
+                                }
+                            }
+                            j10++;
+                        } else {
+                            synchronized (ZangiProxyAudioConsumer.this.audioTrackLock) {
+                                try {
+                                    Log.i(ZangiProxyAudioConsumer.TAG, "No audio packets");
+                                    ZangiProxyAudioConsumer.this.audioTrackLock.wait(20L);
+                                } catch (InterruptedException e14) {
+                                    Log.e(ZangiProxyAudioConsumer.TAG, e14.getMessage(), e14);
+                                }
+                            }
+                        }
+                    } else {
+                        iPull = ZangiProxyAudioConsumer.this.mConsumer.pull(bArr, i10);
+                        if (iPull == -987) {
+                            Log.e(ZangiProxyAudioConsumer.TAG, "Audio Player Thread read bytes count = " + iPull);
+                            break;
+                        }
+                        if (ZangiProxyAudioConsumer.this.mPaused) {
+                            synchronized (ZangiProxyAudioConsumer.this.audioTrackLock) {
+                                ZangiProxyAudioConsumer.this.audioTrackLock.wait(20L);
+                            }
+                        } else if (iPull > 0) {
+                            if (ZangiProxyAudioConsumer.this.mAudioTrack.getPlayState() != 3) {
+                                ZangiProxyAudioConsumer.this.mAudioTrack.play();
+                                synchronized (this) {
+                                    notifyAll();
+                                }
+                            }
+                            ZangiProxyAudioConsumer.this.mAudioTrack.write(bArr, 0, iPull);
+                            jElapsedRealtime = (SystemClock.elapsedRealtime() - jElapsedRealtime2) - (20 * j10);
+                            synchronized (ZangiProxyAudioConsumer.this.audioTrackLock) {
+                                if (((long) ZangiProxyAudioConsumer.this.mPtime) - jElapsedRealtime > 8) {
+                                    ZangiProxyAudioConsumer.this.audioTrackLock.wait((((long) ZangiProxyAudioConsumer.this.mPtime) - jElapsedRealtime) - 8);
+                                }
+                                j10++;
+                            }
+                        } else {
+                            synchronized (ZangiProxyAudioConsumer.this.audioTrackLock) {
+                                Log.i(ZangiProxyAudioConsumer.TAG, "No audio packets");
+                                ZangiProxyAudioConsumer.this.audioTrackLock.wait(20L);
+                            }
+                        }
+                    }
+                }
+                ZangiProxyAudioConsumer.this.unprepare();
+                Log.d(ZangiProxyAudioConsumer.TAG, "===== Audio Player Thread (Stop) =====");
+            }
+        };
+        this.mConsumer = proxyAudioConsumer;
+    }
+
+    private boolean changeVolume(boolean z10, boolean z11) {
+        String str = TAG;
+        Log.d(str, "changeVolume(" + z10 + "," + z11 + ") aec:" + this.mAec);
+        AudioManager audioManager = SystemServiceManager.INSTANCE.getAudioManager();
+        if (audioManager == null) {
+            return false;
+        }
+        if (!this.mIsInit && this.mAec && MediaRoutingService.INSTANCE.isSpeakerOn()) {
+            this.mIsInit = true;
+            Log.d(str, "Consumer changeVolume HP on AEC");
+            return this.mAudioTrack.setStereoVolume(AudioTrack.getMaxVolume() * 0.5f, AudioTrack.getMaxVolume() * 0.5f) == 0;
+        }
+        if (z11) {
+            Log.d(str, "Consumer changeVolume VolumeChanged   bDown:" + z10);
+            audioManager.adjustStreamVolume(0, z10 ? -1 : 1, 1);
+            return true;
+        }
+        Log.d(str, "Consumer changeVolume audio attenuation " + ZangiConfigurationService.INSTANCE.getFloat(ZangiConfigurationEntry.GENERAL_AUDIO_PLAY_LEVEL, 0.25f));
+        return true;
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public synchronized int prepare() {
+        if (this.mPrepared) {
+            Log.e(TAG, "already prepared");
+            return -1;
+        }
+        int rate = this.mConsumer.getRate();
+        this.mRate = rate;
+        int minBufferSize = AudioTrack.getMinBufferSize(rate, 4, 2);
+        this.mBufferSize = Math.max(minBufferSize, ((this.mRate * this.mPtime) / 1000) << 2);
+        this.mAec = ZangiConfigurationService.INSTANCE.getBoolean(ZangiConfigurationEntry.GENERAL_AEC, false);
+        AudioTrack audioTrack = new AudioTrack(0, this.mRate, 4, 2, this.mBufferSize, 1);
+        this.mAudioTrack = audioTrack;
+        AudioRecordManager.INSTANCE.setAudioTracks(audioTrack);
+        if (this.mAudioTrack.getState() != 1) {
+            Log.e(TAG, "prepare() failed");
+            this.mPrepared = false;
+            return -1;
+        }
+        Log.d(TAG, "Consumer BufferSize=" + this.mBufferSize + ",MinBufferSize=" + minBufferSize + ",TrueSampleRate=" + this.mAudioTrack.getSampleRate());
+        changeVolume(false, false);
+        this.mPrepared = true;
+        return 0;
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public synchronized void unprepare() {
+        try {
+            if (this.mAudioTrack != null) {
+                synchronized (this.audioTrackLock) {
+                    try {
+                        try {
+                            if (this.mPrepared) {
+                                this.mAudioTrack.stop();
+                            }
+                            this.mAudioTrack.release();
+                        } catch (Exception e10) {
+                            Log.e(TAG, e10.getLocalizedMessage());
+                        }
+                        this.mAudioTrack = null;
+                    } catch (Throwable th) {
+                        throw th;
+                    }
+                }
+            }
+            this.mPrepared = false;
+        } catch (Throwable th2) {
+            throw th2;
+        }
+    }
+
+    public boolean onVolumeChanged(boolean z10) {
+        if (!this.mPrepared || this.mAudioTrack == null) {
+            return false;
+        }
+        return changeVolume(z10, true);
+    }
+
+    public int pauseCallback() {
+        Log.d(TAG, "pauseCallback");
+        try {
+            if (this.mAudioTrack == null) {
+                return -1;
+            }
+            synchronized (this.audioTrackLock) {
+                try {
+                    if (this.mPaused) {
+                        return 0;
+                    }
+                    this.mAudioTrack.pause();
+                    this.mPaused = true;
+                    return 0;
+                } catch (Throwable th) {
+                    throw th;
+                }
+            }
+        } catch (Exception e10) {
+            Log.d(TAG, "pauseCallback exception = " + e10.getMessage());
+            return -1;
+        }
+    }
+
+    public int prepareCallback() {
+        Log.d(TAG, "prepareCallback()");
+        return prepare();
+    }
+
+    public void setSpeakerphoneOn() {
+        Log.d(TAG, "changeVolume");
+        if (this.mPrepared) {
+            this.mRoutingChanged = DeviceManager.INSTANCE.isAudioRecreateRequired();
+            changeVolume(false, false);
+        }
+    }
+
+    public int startCallback() {
+        Log.d(TAG, "startCallback");
+        if (!this.mPrepared || this.mAudioTrack == null) {
+            return -1;
+        }
+        this.mStarted = true;
+        Thread thread = new Thread(this.mRunnablePlayer, "AudioConsumerThread");
+        this.mConsumerThread = thread;
+        thread.start();
+        return 0;
+    }
+
+    public int stopCallback() {
+        Log.d(TAG, "stopCallback");
+        this.mStarted = false;
+        Thread thread = this.mConsumerThread;
+        if (thread != null) {
+            try {
+                thread.join();
+            } catch (InterruptedException e10) {
+                Log.e(TAG, e10.getMessage(), e10);
+            }
+            this.mConsumerThread = null;
+        }
+        return 0;
+    }
+
+    public int unPauseCallback() {
+        Log.d(TAG, "unPauseCallback");
+        if (!this.mPaused) {
+            return 0;
+        }
+        if (this.mAudioTrack == null) {
+            return -1;
+        }
+        synchronized (this.audioTrackLock) {
+            this.mPaused = false;
+            this.audioTrackLock.notifyAll();
+        }
+        return 0;
+    }
+}
+
+===== SignalingService/ZangiNetworkService snippets =====
+
+    private final void releaseSession(CallControlModel callControlModel) {
+        if (callControlModel.isFromPush()) {
+            return;
+        }
+        Log.i(TAG, "PING-PONG !!!!!releaseSession " + callControlModel.getCallId());
+        AVSession aVSessionTakeIncomingSession = AVSession.Companion.takeIncomingSession(new CallSession(callControlModel.getCallId()), RtmpMediaType.rtmp_media_audiovideo, callControlModel.getNumber(), callControlModel.isBackTermination(), false, callControlModel.getRoomId(), true);
+        if (aVSessionTakeIncomingSession != null) {
+            aVSessionTakeIncomingSession.hangUpCall();
+        }
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public static final void sendBkgModeToServer$lambda$3(boolean z10) {
+        if (RegistrationService.INSTANCE.isConnected()) {
+            Log.i(TAG, "BG -> !!!!!SET APP STATE " + z10);
+            ProjectWrapperHolder.INSTANCE.setAppState(z10);
+        }
+    }
+
+    private final void sendTrying(AVSession aVSession, CallControlModel callControlModel, he.a aVar) {
+        if (callControlModel.isFromPush()) {
+            if (aVar != null) {
+                aVar.invoke();
+            }
+        } else {
+            if (aVSession != null) {
+                aVSession.trying(aVar);
+                return;
+            }
+            AVSession aVSessionTakeIncomingSession = AVSession.Companion.takeIncomingSession(new CallSession(callControlModel.getCallId()), RtmpMediaType.rtmp_media_audiovideo, callControlModel.getNumber(), callControlModel.isBackTermination(), false, callControlModel.getRoomId(), true);
+            if (aVSessionTakeIncomingSession != null) {
+                aVSessionTakeIncomingSession.trying(aVar);
+            }
+        }
+    }
+
+    static /* synthetic */ void sendTrying$default(SignalingService signalingService, AVSession aVSession, CallControlModel callControlModel, he.a aVar, int i10, Object obj) {
+        if ((i10 & 4) != 0) {
+            aVar = null;
+        }
+                        RegistrationService registrationService = RegistrationService.INSTANCE;
+                        registrationService.calculateClientServerTimeDelta(e10.getRegisterTime() - (e10.getRegisterDiffTime() / ((long) 2)));
+                        registrationService.connected();
+                        if (e10.getIsXmppConnect() == 0) {
+                            Log.i(str2, "BG -> send from register");
+                            INSTANCE.sendBkgModeToServer();
+                            CryptManager.INSTANCE.addKeysToServer();
+                            RoomManager.INSTANCE.connected();
+                            ZProfileManager.INSTANCE.checkUserProfile();
+                            FileTransferManager.INSTANCE.resetPathType();
+                            RequestServiceNativeController.INSTANCE.register();
+                            NotificationCenter.INSTANCE.postNotificationName(NotificationCenter.NotificationType.REGISTRATION_SUCCESS, null);
+                            ZangiMessagingService.getInstance().resendPendingMessages();
+                            DispatchKt.onGlobalThreadAsync(new he.a() { // from class: com.beint.project.core.services.impl.k3
+                                @Override // he.a
+                                public final Object invoke() {
+                                    return SignalingService.OnRtmpEvent$lambda$13$lambda$12();
+                                }
+                            });
+                        }
+                        SignalingManager.INSTANCE.destroySignInToAnotherAccount();
+                        ProjectWrapperHolder.INSTANCE.onNetChange(NetUtils.getNetworkType().getValue());
+                        String settings = e10.getSettings();
+                        if (settings != null && settings.length() != 0) {
+                            Log.i(str2, "settings -> e != null");
+                            try {
+                                SignalingSettingModel signalingSettingModel = (SignalingSettingModel) new kc.e().i(e10.getSettings(), SignalingSettingModel.class);
+                                PremiumManager.INSTANCE.setPremium(kotlin.jvm.internal.m.c(signalingSettingModel.getPremium(), AppEventsConstants.EVENT_PARAM_VALUE_YES));
+                                ZBannedManager zBannedManager = ZBannedManager.INSTANCE;
+                                SignalingSettingInfoModel settings2 = signalingSettingModel.getSettings();
+                                zBannedManager.setBan(settings2 != null ? settings2.getBan() : 0L);
+                            } catch (Exception e11) {
+                                Log.e(TAG, Exception_UtilsKt.getLocalizedDescription(e11));
+                            }
+                        }
+                        if (!ZangiStringUtils.isNullOrEmpty(e10.getMessageType()) && e10.getIsXmppConnect() == 1) {
+                            INSTANCE.broadcastRegistrationEvent(new RegistrationEventArgs(RegistrationEventTypes.REGISTRATION_OK, (short) 1, e10.getMessageType()));
+                        }
+                        ud.t tVar16 = ud.t.f27761a;
+                        break;
+                    case 8:
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public final void handleNetworkEvent(Intent intent) {
+        String action = intent.getAction();
+        String str = TAG;
+        Log.d(str, "NetworkService::BroadcastReceiver(" + action + ")");
+        boolean z10 = ZangiConfigurationService.INSTANCE.getBoolean(AppConstants.CONTINUE, false);
+        CheckNetworkResultEnum checkNetworkResultEnumCheckNetwork = checkNetwork();
+        if (checkNetworkResultEnumCheckNetwork != CheckNetworkResultEnum.NETWORK_CHANGED) {
+            if (checkNetworkResultEnumCheckNetwork == CheckNetworkResultEnum.NO_INTERNET) {
+                Log.i(str, "NONE");
+                if (RegistrationService.INSTANCE.isTimeReachedInBackground()) {
+                    return;
+                }
+                ProjectWrapperHolder.INSTANCE.onNetChange(NetUtils.getNetworkType().getValue());
+                NotificationCenter.INSTANCE.postNotificationName(NotificationCenter.NotificationType.INTERNET_CONECTION_FAILED, intent);
+                SignalingManager.INSTANCE.actionNetworkChangeEventArgs(new ZangiNetworkChangeEventArgs(ZangiNetworkChangeTypes.INTERNET_CONECTION_FAILED));
+                return;
+            }
+            return;
+        }
+        int i10 = lastNetworkType;
+        Log.i(str, "RECONNECT network changed " + i10 + ",  lastNetworkType = " + i10);
+        if (lastIpAddress != null && z10 && !RegistrationService.INSTANCE.isTimeReachedInBackground()) {
+            NotificationCenter.INSTANCE.postNotificationName(NotificationCenter.NotificationType.INTERNET_CONECTED, intent);
+            SignalingManager.INSTANCE.actionNetworkChangeEventArgs(new ZangiNetworkChangeEventArgs(ZangiNetworkChangeTypes.INTERNET_CONECTED));
+        }
+        ProjectWrapperHolder.INSTANCE.onNetChange(NetUtils.getNetworkType().getValue());
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public final void handleTimer(Intent intent) {
+        invalidateNetworkChangTimer();
+        synchronized (monitor) {
+            networkChangeTimer = new ZangiTimer("Network change timer");
+            TimerTask networkChangeTimerTask2 = INSTANCE.getNetworkChangeTimerTask(intent);
+            networkChangeTimerTask = networkChangeTimerTask2;
+            ZangiTimer zangiTimer = networkChangeTimer;
+            if (zangiTimer != null) {
+                zangiTimer.schedule(networkChangeTimerTask2, NETWORK_CHANGE_WAIT_TIMEOUT);
+
+===== AVSession accept/initMedia =====
+161:                mediaRoutingService.startCallRoute(aVSession);
+180:                MediaRoutingService.INSTANCE.startCallRoute(aVSession);
+529:    public static final t acceptCall$lambda$3() {
+846:    public static /* synthetic */ void trying$default(AVSession aVSession, he.a aVar, int i10, Object obj) {
+850:        aVSession.trying(aVar);
+854:    public static final t trying$lambda$1(AVSession aVSession, he.a aVar) {
+859:            callSession.trying(audioAndVideoCodecs != null ? audioAndVideoCodecs.getAudioCodec() : null, audioAndVideoCodecs != null ? audioAndVideoCodecs.getVideoCodec() : null, lastIpAddress);
+867:    public final void acceptCall() {
+870:        Log.i(str, "acceptCall id = " + getId());
+873:                Log.i(str, "acceptCall its already accepted id = " + getId());
+883:                        return AVSession.acceptCall$lambda$3();
+907:                Log.i(str, "acceptCall already sent to server return id = " + getId());
+910:            Log.i(str, "acceptCall send to server id = " + getId());
+1104:    public final void initMedia() {
+1137:                zangiProxyAudioConsumer3.startCallback();
+1141:                zangiProxyAudioProducer3.startCallback();
+1293:        initMedia();
+1611:    public final void startCall(int i10, String str) {
+1613:        Log.i(str2, "CHECK_PHASE startCall() ");
+1615:        Log.i(str2, "CHECK_PHASE startCall() startCallThread run()");
