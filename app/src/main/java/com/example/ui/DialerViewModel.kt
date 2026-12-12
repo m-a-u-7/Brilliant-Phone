@@ -28,6 +28,7 @@ import com.example.data.local.PhoneDatabase
 import com.example.telecom.BrilliantConnectionService
 import com.example.telecom.DialerInCallService
 import com.example.telecom.SystemCallUiModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -71,7 +72,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     private val ctx = application.applicationContext
     private val db = PhoneDatabase.get(ctx)
-    private val prefs = BrilliantPrefs(ctx)
+    private val prefs = BrilliantPrefs.get(ctx)
     private val api = BrilliantApiClient(prefs)
     private val engine = BrilliantEngineManager.get(ctx)
     private val repo = DeviceTelephonyRepository(ctx)
@@ -209,7 +210,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         refreshDeviceData()
         if (prefs.state.value.isLoggedIn) {
             BrilliantConnectionService.registerSelfManagedAccount(ctx, prefs.state.value.number)
-            viewModelScope.launch {
+            viewModelScope.launch(Dispatchers.IO) {
                 api.fetchBalance()
                 engine.startEngine()
             }
@@ -452,7 +453,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             when (val res = api.verifyOtpAndLogin(num, otp)) {
                 is ApiResult.Success -> {
                     BrilliantConnectionService.registerSelfManagedAccount(ctx, res.data.number)
-                    engine.startEngine()
+                    viewModelScope.launch(Dispatchers.IO) {
+                        engine.startEngine()
+                    }
                     _brilliantUi.value = _brilliantUi.value.copy(
                         isBusy = false,
                         otpInput = "",
@@ -530,7 +533,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun reconnectEngine() {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             engine.startEngine(forceRetryVariant = true)
         }
     }
@@ -538,6 +541,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     fun logoutBrilliant() {
         viewModelScope.launch {
             _brilliantUi.value = _brilliantUi.value.copy(isBusy = true)
+            engine.stopEngine()
             api.logout()
             _brilliantUi.value = BrilliantSheetUiState(
                 statusMessage = "Signed out of Brilliant Connect"

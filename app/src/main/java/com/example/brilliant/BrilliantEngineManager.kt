@@ -104,7 +104,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
     }
 
     private val ctx = context.applicationContext
-    private val prefs = BrilliantPrefs(ctx)
+    private val prefs = BrilliantPrefs.get(ctx)
     private val db = PhoneDatabase.get(ctx)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -215,7 +215,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
 
     @Synchronized
     fun startEngine(forceRetryVariant: Boolean = false): Int {
-        val account = prefs.state.value
+        val account = prefs.reload()
         if (!account.isLoggedIn) {
             _engineState.value = _engineState.value.copy(
                 registrationState = EngineRegistrationState.IDLE,
@@ -286,6 +286,23 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         return r
     }
 
+    @Synchronized
+    fun stopEngine() {
+        try {
+            if (jniLoaded) {
+                ProjectWrapper.unRegister(false)
+                ProjectWrapper.stop()
+            }
+        } catch (_: Throwable) {}
+        started = false
+        registered = false
+        attempt = 0
+        _engineState.value = _engineState.value.copy(
+            registrationState = EngineRegistrationState.IDLE,
+            statusMessage = "Engine stopped"
+        )
+    }
+
     private fun startForegroundService() {
         try {
             val svc = Intent(ctx, BrilliantService::class.java).apply {
@@ -345,13 +362,11 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         if (callee.length < 7) return
         val resolvedName = contactName ?: contactResolver?.invoke(callee)
 
-        // Ensure engine is checked/loaded
         if (!jniLoaded && !nativeMissing) {
             loadJni()
         }
 
         if (nativeMissing) {
-            // Native .so not present in workspace APK: show helpful in-call diagnostic state & record attempt
             val tempId = UUID.randomUUID().toString()
             currentCallId = tempId
             _activeCall.value = ActiveVoipCall(
@@ -361,14 +376,10 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                 isIncoming = false,
                 phase = VoipCallPhase.DIALING,
                 rateNote = rateNote,
-                statusNote = "Native libprojectcore.so missing in APK jniLibs — cannot open VoIP RTP stream"
+                statusNote = "Native libprojectcore.so missing in APK jniLibs"
             )
             recordCallStart(callee, resolvedName, callType = 2, source = "BRILLIANT_OUT", rateNote = rateNote)
             return
-        }
-
-        if (!registered || !isConnected()) {
-            startEngine()
         }
 
         val callId = UUID.randomUUID().toString()
@@ -380,43 +391,63 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
             isIncoming = false,
             phase = VoipCallPhase.DIALING,
             rateNote = rateNote,
-            statusNote = "Connecting via Brilliant Out..."
+            statusNote = if (registered && isConnected()) {
+                "Calling via Brilliant Out..."
+            } else {
+                "Connecting to Brilliant signaling..."
+            }
         )
         recordCallStart(callee, resolvedName, callType = 2, source = "BRILLIANT_OUT", rateNote = rateNote)
 
-        val latch = CountDownLatch(1)
-        var res = -100
-        inviteHandler.post {
-            try {
-                if (!isConnected()) {
-                    res = -101
-                } else {
-                    val prep = ProjectWrapper.prepareCall(callId, callee)
-                    log("prepareCall($callee)=$prep")
-                    if (prep >= 0) {
-                        try {
-                            val tr = ProjectWrapper.trying(callId, AUDIO_CODECS, VIDEO_CODECS, localIp(), 2)
-                            log("trying=$tr")
-                        } catch (e: Throwable) {
-                            log("trying error: ${e.message}")
-                        }
-                        res = ProjectWrapper.callVoip(callee, "audio", AUDIO_CODECS, 2, callId, localIp(), 0)
-                        log("callVoip=$res")
-                    } else {
-                        res = prep
-                    }
-                }
-            } catch (t: Throwable) {
-                log("callOut error: ${t.message}")
-            } finally {
-                latch.countDown()
-            }
-        }
         scope.launch {
+            if (!registered || !isConnected()) {
+                startEngine()
+                // Wait up to 6 seconds for signaling registration to complete
+                for (i in 0 until 24) {
+                    if (registered && isConnected()) break
+                    if (_activeCall.value?.callId != callId) return@launch
+                    Thread.sleep(250L)
+                }
+            }
+
+            if (_activeCall.value?.callId != callId) return@launch
+
+            val latch = CountDownLatch(1)
+            var res = -100
+            inviteHandler.post {
+                try {
+                    if (!isConnected()) {
+                        res = -101
+                    } else {
+                        val prep = ProjectWrapper.prepareCall(callId, callee)
+                        log("prepareCall($callee)=$prep")
+                        if (prep >= 0) {
+                            try {
+                                val tr = ProjectWrapper.trying(callId, AUDIO_CODECS, VIDEO_CODECS, localIp(), 2)
+                                log("trying=$tr")
+                            } catch (e: Throwable) {
+                                log("trying error: ${e.message}")
+                            }
+                            res = ProjectWrapper.callVoip(callee, "audio", AUDIO_CODECS, 2, callId, localIp(), 0)
+                            log("callVoip=$res")
+                        } else {
+                            res = prep
+                        }
+                    }
+                } catch (t: Throwable) {
+                    log("callOut error: ${t.message}")
+                } finally {
+                    latch.countDown()
+                }
+            }
             try { latch.await(10, TimeUnit.SECONDS) } catch (_: Exception) {}
-            if (res == -101) {
+            if (res == -101 && _activeCall.value?.callId == callId) {
                 _activeCall.value = _activeCall.value?.copy(
                     statusNote = "Signaling not connected yet. Try Engine Reconnect."
+                )
+            } else if (_activeCall.value?.callId == callId) {
+                _activeCall.value = _activeCall.value?.copy(
+                    statusNote = "Calling via Brilliant Out..."
                 )
             }
         }
@@ -714,8 +745,11 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                 registered = false
                 _engineState.value = _engineState.value.copy(
                     registrationState = EngineRegistrationState.FAILED,
-                    statusMessage = "Signaling registration failed — tap Reconnect"
+                    statusMessage = "Registration failed (reason=${e.reason}) — tap Reconnect"
                 )
+                if (attempt == 0) {
+                    scope.launch { startEngine(forceRetryVariant = true) }
+                }
             }
             SignalingEventType.call_event_type_incoming,
             SignalingEventType.call_event_type_incoming_second -> {
@@ -738,7 +772,6 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                         ProjectWrapper.trying(iid, AUDIO_CODECS, VIDEO_CODECS, localIp(), 2)
                     } catch (_: Throwable) {}
                 }
-                // Trigger foreground incoming call notification & wake UI
                 try {
                     val svc = Intent(ctx, BrilliantService::class.java).apply {
                         action = BrilliantService.ACTION_SHOW_INCOMING

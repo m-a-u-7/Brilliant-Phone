@@ -29,12 +29,30 @@ data class BrilliantAccountState(
         }
 }
 
-class BrilliantPrefs(context: Context) {
+class BrilliantPrefs private constructor(context: Context) {
+
+    companion object {
+        @Volatile
+        private var instance: BrilliantPrefs? = null
+
+        fun get(context: Context): BrilliantPrefs {
+            return instance ?: synchronized(this) {
+                instance ?: BrilliantPrefs(context.applicationContext).also { instance = it }
+            }
+        }
+    }
+
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences("brilliant_connect", Context.MODE_PRIVATE)
 
     private val _state = MutableStateFlow(readState())
     val state: StateFlow<BrilliantAccountState> = _state.asStateFlow()
+
+    fun reload(): BrilliantAccountState {
+        val fresh = readState()
+        _state.value = fresh
+        return fresh
+    }
 
     fun getOrCreateUdid(): String {
         val existing = prefs.getString("udid", "").orEmpty()
