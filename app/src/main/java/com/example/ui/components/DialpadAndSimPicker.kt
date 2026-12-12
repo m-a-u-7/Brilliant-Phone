@@ -104,7 +104,7 @@ fun DialpadBottomSheet(
                         .height(minOf(matches.size * 58, 160).dp)
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
-                    items(matches, key = { "${it.id}_${it.number}" }) { contact ->
+                    items(matches, key = { "${it.id}_${it.normalizedKey}_${it.number}_${it.name}" }) { contact ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
@@ -324,6 +324,8 @@ fun SimAndBrilliantChooserDialog(
     target: PendingCallTarget,
     simAccounts: List<SimAccountOption>,
     brilliantAccount: BrilliantAccountState,
+    isDefaultDialer: Boolean = true,
+    onRequestDefaultDialer: () -> Unit = {},
     onSelectSim: (SimAccountOption) -> Unit,
     onSelectBrilliantOut: () -> Unit,
     onDismiss: () -> Unit
@@ -454,6 +456,36 @@ fun SimAndBrilliantChooserDialog(
                             LinearProgressIndicator(
                                 color = BrilliantTeal,
                                 modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+
+                if (!isDefaultDialer) {
+                    Surface(
+                        onClick = onRequestDefaultDialer,
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("chooser_set_default_dialer_button")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = "SIM calls open phone app until set as Default Dialer",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Set Default",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
                     }

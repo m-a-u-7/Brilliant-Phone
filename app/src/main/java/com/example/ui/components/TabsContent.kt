@@ -33,16 +33,20 @@ import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -190,13 +194,26 @@ fun RecentsTab(
     logs: List<UnifiedCallLogItem>,
     selectedFilter: RecentFilter,
     onSelectFilter: (RecentFilter) -> Unit,
+    isSyncing: Boolean,
+    isDefaultDialer: Boolean,
     hasCallLogPermission: Boolean,
     onRequestPermissions: () -> Unit,
+    onRequestDefaultDialer: () -> Unit,
+    onSyncAll: () -> Unit,
     onCall: (number: String, name: String?) -> Unit,
     onOpenBrilliantConnect: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
+        if (isSyncing) {
+            LinearProgressIndicator(
+                color = BrilliantTeal,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
+            )
+        }
         Row(
+            verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
@@ -220,6 +237,28 @@ fun RecentsTab(
                     modifier = Modifier.testTag("filter_${filter.name.lowercase()}")
                 )
             }
+            AssistChip(
+                onClick = onSyncAll,
+                label = { Text("Sync") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Sync,
+                        contentDescription = "Sync calls",
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                modifier = Modifier.testTag("recents_sync_button")
+            )
+        }
+
+        if (!isDefaultDialer) {
+            PermissionBannerCard(
+                title = "Keep SIM calls in this app",
+                body = "Set Brilliant Phone as Default Phone App so SIM calls use this call screen.",
+                buttonText = "Set Default",
+                onClick = onRequestDefaultDialer,
+                tag = "recents_set_default_dialer_button"
+            )
         }
 
         if (!hasCallLogPermission) {
@@ -379,8 +418,10 @@ private fun CallLogRow(
 fun ContactsTab(
     contacts: List<DeviceContact>,
     favoriteKeys: Set<String>,
+    isSyncing: Boolean,
     hasContactsPermission: Boolean,
     onRequestPermissions: () -> Unit,
+    onSyncGoogleContacts: () -> Unit,
     onCall: (number: String, name: String) -> Unit,
     onToggleFavorite: (DeviceContact) -> Unit
 ) {
@@ -405,7 +446,7 @@ fun ContactsTab(
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Allow access to view your device contacts and search by name or T9 digits.",
+                text = "Allow access to view your Google & device contacts and search by name or T9 digits.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
@@ -421,70 +462,117 @@ fun ContactsTab(
         return
     }
 
-    if (contacts.isEmpty()) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.fillMaxSize()
-        ) {
-            Text(
-                text = "No matching contacts found",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        return
-    }
+    val googleCount = contacts.count { it.isGoogleContact }
 
-    LazyColumn(
-        contentPadding = PaddingValues(bottom = 104.dp),
-        modifier = Modifier.fillMaxSize()
-    ) {
-        items(contacts, key = { "${it.id}_${it.number}" }) { contact ->
-            val isFav = contact.isStarred || favoriteKeys.contains(contact.normalizedKey)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (isSyncing) {
+            LinearProgressIndicator(
+                color = BrilliantTeal,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onCall(contact.number, contact.name) }
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
-                    .testTag("contact_row_${contact.normalizedKey}")
+                    .height(2.dp)
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+        ) {
+            Text(
+                text = if (googleCount > 0) {
+                    "Google Contacts: $googleCount • Total: ${contacts.size}"
+                } else {
+                    "Phone Contacts: ${contacts.size}"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            TextButton(
+                onClick = onSyncGoogleContacts,
+                modifier = Modifier.testTag("sync_google_contacts_button")
             ) {
-                ContactAvatar(nameOrNumber = contact.name, size = 44.dp)
-                Spacer(modifier = Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = contact.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${contact.label} • ${contact.number}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                IconButton(
-                    onClick = { onToggleFavorite(contact) },
-                    modifier = Modifier.testTag("fav_toggle_${contact.normalizedKey}")
+                Icon(
+                    imageVector = Icons.Default.Sync,
+                    contentDescription = "Sync Google Contacts",
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Sync Google")
+            }
+        }
+
+        if (contacts.isEmpty()) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Text(
+                    text = "No matching contacts found",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            return
+        }
+
+        LazyColumn(
+            contentPadding = PaddingValues(bottom = 104.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            items(contacts, key = { "${it.id}_${it.normalizedKey}_${it.number}_${it.name}" }) { contact ->
+                val isFav = contact.isStarred || favoriteKeys.contains(contact.normalizedKey)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onCall(contact.number, contact.name) }
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .testTag("contact_row_${contact.normalizedKey}")
                 ) {
-                    Icon(
-                        imageVector = if (isFav) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                        contentDescription = if (isFav) "Remove favorite" else "Add favorite",
-                        tint = if (isFav) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                IconButton(
-                    onClick = { onCall(contact.number, contact.name) },
-                    modifier = Modifier.testTag("contact_call_${contact.normalizedKey}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Call,
-                        contentDescription = "Call ${contact.name}",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
+                    ContactAvatar(nameOrNumber = contact.name, size = 44.dp)
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = contact.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = buildString {
+                                append(contact.label)
+                                if (contact.isGoogleContact) append(" (Google)")
+                                append(" • ")
+                                append(contact.number)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = { onToggleFavorite(contact) },
+                        modifier = Modifier.testTag("fav_toggle_${contact.normalizedKey}")
+                    ) {
+                        Icon(
+                            imageVector = if (isFav) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                            contentDescription = if (isFav) "Remove favorite" else "Add favorite",
+                            tint = if (isFav) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = { onCall(contact.number, contact.name) },
+                        modifier = Modifier.testTag("contact_call_${contact.normalizedKey}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Call,
+                            contentDescription = "Call ${contact.name}",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             }
         }

@@ -136,6 +136,7 @@ fun BrilliantPhoneApp(viewModel: DialerViewModel) {
     val engineState by viewModel.engineState.collectAsStateWithLifecycle()
     val activeVoipCall by viewModel.activeVoipCall.collectAsStateWithLifecycle()
     val activeSystemCall by viewModel.activeSystemCall.collectAsStateWithLifecycle()
+    val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
     @Suppress("UNUSED_VARIABLE")
     val permissionsVersion by viewModel.permissionsVersion.collectAsStateWithLifecycle()
 
@@ -283,16 +284,28 @@ fun BrilliantPhoneApp(viewModel: DialerViewModel) {
                         logs = unifiedCallLogs,
                         selectedFilter = recentFilter,
                         onSelectFilter = viewModel::setRecentFilter,
+                        isSyncing = isSyncing,
+                        isDefaultDialer = viewModel.isDefaultDialer(),
                         hasCallLogPermission = viewModel.hasCallLogPermission(),
                         onRequestPermissions = requestAllCallingPermissions,
+                        onRequestDefaultDialer = {
+                            viewModel.buildDefaultDialerIntent()?.let { defaultDialerLauncher.launch(it) }
+                        },
+                        onSyncAll = {
+                            viewModel.syncAllNow(forceServerHistory = true, triggerGoogleContactsSync = true)
+                        },
                         onCall = { number, name -> viewModel.requestCallChooser(number, name) },
                         onOpenBrilliantConnect = viewModel::openBrilliantSheet
                     )
                     DialerTab.CONTACTS -> ContactsTab(
                         contacts = filteredContacts,
                         favoriteKeys = favoriteKeys,
+                        isSyncing = isSyncing,
                         hasContactsPermission = viewModel.hasContactPermission(),
                         onRequestPermissions = requestAllCallingPermissions,
+                        onSyncGoogleContacts = {
+                            viewModel.syncAllNow(forceServerHistory = false, triggerGoogleContactsSync = true)
+                        },
                         onCall = { number, name -> viewModel.requestCallChooser(number, name) },
                         onToggleFavorite = { contact ->
                             viewModel.toggleFavorite(contact.name, contact.number)
@@ -326,6 +339,10 @@ fun BrilliantPhoneApp(viewModel: DialerViewModel) {
             target = target,
             simAccounts = simAccounts,
             brilliantAccount = brilliantAccount,
+            isDefaultDialer = viewModel.isDefaultDialer(),
+            onRequestDefaultDialer = {
+                viewModel.buildDefaultDialerIntent()?.let { defaultDialerLauncher.launch(it) }
+            },
             onSelectSim = viewModel::placeCallWithSim,
             onSelectBrilliantOut = viewModel::placeCallWithBrilliantOut,
             onDismiss = viewModel::dismissCallChooser

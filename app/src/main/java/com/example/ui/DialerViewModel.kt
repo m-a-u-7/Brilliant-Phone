@@ -5,8 +5,13 @@ import android.app.NotificationManager
 import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
+import android.database.ContentObserver
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.CallLog
+import android.provider.ContactsContract
 import android.provider.Settings
 import android.telecom.TelecomManager
 import androidx.lifecycle.AndroidViewModel
@@ -121,6 +126,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     private val _permissionsVersion = MutableStateFlow(0)
     val permissionsVersion: StateFlow<Int> = _permissionsVersion.asStateFlow()
 
+    private val _isSyncing = MutableStateFlow(false)
+    val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
+
     val brilliantAccount: StateFlow<BrilliantAccountState> = prefs.state
     val engineState: StateFlow<EngineUiState> = engine.engineState
     val activeVoipCall: StateFlow<ActiveVoipCall?> = engine.activeCall
@@ -205,13 +213,29 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private var rateLookupJob: Job? = null
+    private var syncJob: Job? = null
+    private var lastServerHistorySyncMs = 0L
+
+    private val contentHandler = Handler(Looper.getMainLooper())
+    private val contactsObserver = object : ContentObserver(contentHandler) {
+        override fun onChange(selfChange: Boolean) {
+            scheduleDeviceSync(includeServerHistory = false)
+        }
+    }
+    private val callLogObserver = object : ContentObserver(contentHandler) {
+        override fun onChange(selfChange: Boolean) {
+            scheduleDeviceSync(includeServerHistory = true)
+        }
+    }
 
     init {
         engine.setContactResolver { rawNum ->
             val key = DeviceTelephonyRepository.normalizeMatchKey(rawNum)
             _contacts.value.firstOrNull { it.normalizedKey == key }?.name
         }
-        refreshDeviceData()
+        registerContentObservers()
+        observeCallEndForAutoSync()
+        syncAllNow(forceServerHistory = true)
         if (prefs.state.value.isLoggedIn) {
             BrilliantConnectionService.registerSelfManagedAccount(ctx, prefs.state.value.number)
             viewModelScope.launch(Dispatchers.IO) {
@@ -221,12 +245,69 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun registerContentObservers() {
+        try {
+            ctx.contentResolver.registerContentObserver(
+                ContactsContract.Contacts.CONTENT_URI,
+                true,
+                contactsObserver
+            )
+            ctx.contentResolver.registerContentObserver(
+                CallLog.Calls.CONTENT_URI,
+                true,
+                callLogObserver
+            )
+        } catch (_: Throwable) {}
+    }
+
+    private fun observeCallEndForAutoSync() {
+        viewModelScope.launch {
+            var hadVoip = false
+            engine.activeCall.collect { call ->
+                if (call != null) {
+                    hadVoip = true
+                } else if (hadVoip) {
+                    hadVoip = false
+                    syncAllNow(forceServerHistory = true)
+                }
+            }
+        }
+        viewModelScope.launch {
+            var hadSim = false
+            DialerInCallService.systemCall.collect { call ->
+                if (call != null) {
+                    hadSim = true
+                } else if (hadSim) {
+                    hadSim = false
+                    kotlinx.coroutines.delay(500L)
+                    syncAllNow(forceServerHistory = false)
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        try {
+            ctx.contentResolver.unregisterContentObserver(contactsObserver)
+            ctx.contentResolver.unregisterContentObserver(callLogObserver)
+        } catch (_: Throwable) {}
+    }
+
     fun selectTab(tab: DialerTab) {
         _selectedTab.value = tab
+        when (tab) {
+            DialerTab.RECENTS -> syncAllNow(forceServerHistory = false)
+            DialerTab.CONTACTS, DialerTab.FAVORITES -> syncAllNow(
+                forceServerHistory = false,
+                triggerGoogleContactsSync = true
+            )
+        }
     }
 
     fun setRecentFilter(filter: RecentFilter) {
         _recentFilter.value = filter
+        syncAllNow(forceServerHistory = false)
     }
 
     fun updateSearchQuery(q: String) {
@@ -261,11 +342,75 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun refreshDeviceData() {
         _permissionsVersion.value += 1
-        viewModelScope.launch {
+        syncAllNow(forceServerHistory = true, triggerGoogleContactsSync = true)
+    }
+
+    private fun scheduleDeviceSync(includeServerHistory: Boolean) {
+        syncJob?.cancel()
+        syncJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(350L)
+            syncAllInternal(
+                forceServerHistory = includeServerHistory,
+                triggerGoogleContactsSync = false
+            )
+        }
+    }
+
+    fun syncAllNow(
+        forceServerHistory: Boolean = true,
+        triggerGoogleContactsSync: Boolean = false
+    ) {
+        syncJob?.cancel()
+        syncJob = viewModelScope.launch {
+            syncAllInternal(
+                forceServerHistory = forceServerHistory,
+                triggerGoogleContactsSync = triggerGoogleContactsSync
+            )
+        }
+    }
+
+    private suspend fun syncAllInternal(
+        forceServerHistory: Boolean,
+        triggerGoogleContactsSync: Boolean
+    ) {
+        _isSyncing.value = true
+        try {
+            if (triggerGoogleContactsSync && hasContactPermission()) {
+                repo.requestGoogleContactsSync()
+            }
             val sims = repo.loadSimAccounts()
             _simAccounts.value = sims
             _contacts.value = repo.loadDeviceContacts()
             _systemLogs.value = repo.loadSystemCallLogs(sims)
+
+            val now = System.currentTimeMillis()
+            val shouldFetchServer = prefs.state.value.isLoggedIn &&
+                (forceServerHistory || now - lastServerHistorySyncMs >= 8_000L)
+            if (shouldFetchServer) {
+                lastServerHistorySyncMs = now
+                when (val res = api.fetchServerCallHistory()) {
+                    is ApiResult.Success -> {
+                        insertUniqueBrilliantLogs(res.data)
+                    }
+                    is ApiResult.Error -> Unit
+                }
+            }
+        } finally {
+            _isSyncing.value = false
+        }
+    }
+
+    private suspend fun insertUniqueBrilliantLogs(entries: List<BrilliantCallLogEntity>) {
+        for (entry in entries) {
+            val dup = db.callLogDao().existsSimilar(
+                number = entry.number,
+                callType = entry.callType,
+                minTs = entry.timestamp - 5_000L,
+                maxTs = entry.timestamp + 5_000L
+            )
+            if (!dup) {
+                db.callLogDao().insert(entry)
+            }
         }
     }
 
@@ -601,21 +746,30 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun syncServerCallHistory() {
         viewModelScope.launch {
+            _isSyncing.value = true
             _brilliantUi.value = _brilliantUi.value.copy(isBusy = true)
-            when (val res = api.fetchServerCallHistory()) {
-                is ApiResult.Success -> {
-                    res.data.forEach { db.callLogDao().insert(it) }
-                    _brilliantUi.value = _brilliantUi.value.copy(
+            try {
+                val sims = repo.loadSimAccounts()
+                _simAccounts.value = sims
+                _systemLogs.value = repo.loadSystemCallLogs(sims)
+                when (val res = api.fetchServerCallHistory()) {
+                    is ApiResult.Success -> {
+                        insertUniqueBrilliantLogs(res.data)
+                        lastServerHistorySyncMs = System.currentTimeMillis()
+                        _brilliantUi.value = _brilliantUi.value.copy(
+                            isBusy = false,
+                            statusMessage = "Synced ${res.data.size} Brilliant + phone call records",
+                            isError = false
+                        )
+                    }
+                    is ApiResult.Error -> _brilliantUi.value = _brilliantUi.value.copy(
                         isBusy = false,
-                        statusMessage = "Synced ${res.data.size} Brilliant call records",
-                        isError = false
+                        statusMessage = res.message,
+                        isError = true
                     )
                 }
-                is ApiResult.Error -> _brilliantUi.value = _brilliantUi.value.copy(
-                    isBusy = false,
-                    statusMessage = res.message,
-                    isError = true
-                )
+            } finally {
+                _isSyncing.value = false
             }
         }
     }
@@ -626,6 +780,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onAppForegroundChanged(inForeground: Boolean) {
         engine.onAppForeground(inForeground)
+        if (inForeground) {
+            syncAllNow(forceServerHistory = false)
+        }
     }
 
     fun logoutBrilliant() {

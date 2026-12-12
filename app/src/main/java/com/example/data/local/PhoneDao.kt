@@ -17,6 +17,9 @@ interface CallLogDao {
     @Query("UPDATE brilliant_call_logs SET durationSec = :durationSec, callType = :callType WHERE id = :id")
     suspend fun updateCallOutcome(id: Long, durationSec: Long, callType: Int)
 
+    @Query("SELECT EXISTS(SELECT 1 FROM brilliant_call_logs WHERE number = :number AND callType = :callType AND timestamp BETWEEN :minTs AND :maxTs)")
+    suspend fun existsSimilar(number: String, callType: Int, minTs: Long, maxTs: Long): Boolean
+
     @Query("DELETE FROM brilliant_call_logs WHERE id = :id")
     suspend fun deleteById(id: Long)
 

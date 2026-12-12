@@ -2,6 +2,7 @@ package com.example.data
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -31,7 +32,9 @@ data class DeviceContact(
     val number: String,
     val normalizedKey: String,
     val isStarred: Boolean,
-    val label: String = "Mobile"
+    val label: String = "Mobile",
+    val isGoogleContact: Boolean = false,
+    val accountName: String = ""
 )
 
 enum class CallSourceType {
@@ -137,16 +140,27 @@ class DeviceTelephonyRepository(private val context: Context) {
         result
     }
 
+    fun requestGoogleContactsSync() {
+        try {
+            val extras = Bundle().apply {
+                putBoolean(ContentResolver.SYNC_EXTRAS_MANUAL, true)
+                putBoolean(ContentResolver.SYNC_EXTRAS_EXPEDITED, true)
+            }
+            ContentResolver.requestSync(null, ContactsContract.AUTHORITY, extras)
+        } catch (_: Throwable) {}
+    }
+
     suspend fun loadDeviceContacts(): List<DeviceContact> = withContext(Dispatchers.IO) {
         if (!hasPermission(Manifest.permission.READ_CONTACTS)) return@withContext emptyList()
-        val list = mutableListOf<DeviceContact>()
-        val seenKeys = HashSet<String>()
+        val rawRows = mutableListOf<DeviceContact>()
         val projection = arrayOf(
             ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY,
             ContactsContract.CommonDataKinds.Phone.NUMBER,
             ContactsContract.CommonDataKinds.Phone.STARRED,
-            ContactsContract.CommonDataKinds.Phone.TYPE
+            ContactsContract.CommonDataKinds.Phone.TYPE,
+            ContactsContract.RawContacts.ACCOUNT_TYPE,
+            ContactsContract.RawContacts.ACCOUNT_NAME
         )
         try {
             context.contentResolver.query(
@@ -161,33 +175,50 @@ class DeviceTelephonyRepository(private val context: Context) {
                 val idxNum = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
                 val idxStar = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.STARRED)
                 val idxType = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.TYPE)
+                val idxAccType = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_TYPE)
+                val idxAccName = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_NAME)
                 while (cursor.moveToNext()) {
                     val id = if (idxId >= 0) cursor.getString(idxId).orEmpty() else ""
                     val name = if (idxName >= 0) cursor.getString(idxName).orEmpty().trim() else ""
                     val number = if (idxNum >= 0) cursor.getString(idxNum).orEmpty().trim() else ""
                     if (number.isBlank()) continue
                     val norm = normalizeMatchKey(number)
-                    val dedupKey = "$name|$norm"
-                    if (!seenKeys.add(dedupKey)) continue
                     val starred = idxStar >= 0 && cursor.getInt(idxStar) == 1
                     val typeInt = if (idxType >= 0) cursor.getInt(idxType) else ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE
                     val typeLabel = ContactsContract.CommonDataKinds.Phone.getTypeLabel(
                         context.resources, typeInt, null
                     ).toString()
-                    list.add(
+                    val acctType = if (idxAccType >= 0) cursor.getString(idxAccType).orEmpty() else ""
+                    val acctName = if (idxAccName >= 0) cursor.getString(idxAccName).orEmpty() else ""
+                    val isGoogle = acctType == "com.google"
+                    rawRows.add(
                         DeviceContact(
                             id = id,
                             name = name.ifBlank { number },
                             number = number,
                             normalizedKey = norm,
                             isStarred = starred,
-                            label = typeLabel
+                            label = typeLabel,
+                            isGoogleContact = isGoogle,
+                            accountName = acctName
                         )
                     )
                 }
             }
         } catch (_: Throwable) {}
-        list
+
+        // Deduplicate by (name, normalizedKey), prioritizing Google Contacts entries
+        val deduped = LinkedHashMap<String, DeviceContact>(rawRows.size)
+        for (row in rawRows) {
+            val key = "${row.name.lowercase()}|${row.normalizedKey.ifBlank { row.number }}"
+            val existing = deduped[key]
+            if (existing == null || (!existing.isGoogleContact && row.isGoogleContact)) {
+                deduped[key] = row.copy(isStarred = row.isStarred || (existing?.isStarred == true))
+            } else if (row.isStarred && !existing.isStarred) {
+                deduped[key] = existing.copy(isStarred = true)
+            }
+        }
+        deduped.values.toList()
     }
 
     @SuppressLint("MissingPermission")
@@ -266,9 +297,11 @@ class DeviceTelephonyRepository(private val context: Context) {
         return try {
             if (hasPermission(Manifest.permission.CALL_PHONE)) {
                 val tm = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
-                if (tm != null && sim?.handle != null) {
+                if (tm != null) {
                     val extras = Bundle().apply {
-                        putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, sim.handle)
+                        if (sim?.handle != null) {
+                            putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, sim.handle)
+                        }
                     }
                     tm.placeCall(uri, extras)
                     return true

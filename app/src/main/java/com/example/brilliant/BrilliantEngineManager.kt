@@ -40,6 +40,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
@@ -165,6 +166,10 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
 
     private val inviteHandler: Handler by lazy {
         HandlerThread("InviteHandlerThread").apply { start() }.let { Handler(it.looper) }
+    }
+
+    private val audioCtrlHandler: Handler by lazy {
+        HandlerThread("AudioControlThread").apply { start() }.let { Handler(it.looper) }
     }
 
     fun setContactResolver(resolver: (String) -> String?) {
@@ -684,34 +689,39 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
     fun acceptIncoming() {
         val id = incomingCallId ?: currentCallId ?: return
         if (!jniLoaded) return
-        val latch = CountDownLatch(1)
-        var res = -1
-        inviteHandler.post {
-            try {
-                res = ProjectWrapper.acceptCall(id, AUDIO_CODECS, VIDEO_CODECS, localIp(), 2)
-            } catch (t: Throwable) {
-                log("acceptCall error: ${t.message}")
-            } finally {
-                latch.countDown()
-            }
-        }
-        try { latch.await(5, TimeUnit.SECONDS) } catch (_: Exception) {}
-        log("acceptCall result=$res")
         currentCallId = id
         callConnected = true
-        _activeCall.value = _activeCall.value?.copy(
-            phase = VoipCallPhase.ACTIVE,
-            connectedAtMs = _activeCall.value?.connectedAtMs ?: System.currentTimeMillis(),
-            statusNote = "Brilliant Out • HD Audio"
-        )
+        _activeCall.update { cur ->
+            cur?.copy(
+                phase = VoipCallPhase.ACTIVE,
+                connectedAtMs = cur.connectedAtMs ?: System.currentTimeMillis(),
+                statusNote = "Brilliant Out • HD Audio"
+            )
+        }
         dismissIncomingNotification()
         startForegroundService(inCall = true)
-        restartAudioIfNeeded()
+        inviteHandler.post {
+            val res = try {
+                ProjectWrapper.acceptCall(id, AUDIO_CODECS, VIDEO_CODECS, localIp(), 2)
+            } catch (t: Throwable) {
+                log("acceptCall error: ${t.message}")
+                -1
+            }
+            log("acceptCall result=$res")
+            audioCtrlHandler.post { restartAudioIfNeeded() }
+        }
     }
 
     fun declineIncoming() {
         val id = incomingCallId ?: currentCallId
+        incomingCallId = null
+        currentCallId = null
+        callConnected = false
+        sawCallProgress = false
+        _activeCall.value = null
         dismissIncomingNotification()
+        releaseCallWakeLock()
+        audioCtrlHandler.post { stopAudio() }
         if (id != null && jniLoaded) {
             inviteHandler.post {
                 try {
@@ -721,21 +731,20 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
             }
         }
         finalizeCallRecord(callType = 5)
-        incomingCallId = null
-        currentCallId = null
-        callConnected = false
-        sawCallProgress = false
-        releaseCallWakeLock()
-        stopAudio()
-        _activeCall.value = null
     }
 
     fun hangup() {
         val active = _activeCall.value
         val id = currentCallId ?: incomingCallId
+        callConnected = false
+        sawCallProgress = false
+        currentCallId = null
+        incomingCallId = null
+        muted = false
+        _activeCall.value = null
         dismissIncomingNotification()
-        stopAudio()
         releaseCallWakeLock()
+        audioCtrlHandler.post { stopAudio() }
         if (id != null && jniLoaded) {
             inviteHandler.post {
                 try {
@@ -756,30 +765,35 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
             else -> 2
         }
         finalizeCallRecord(callType = finalType, durationSec = durationSec)
-        callConnected = false
-        sawCallProgress = false
-        currentCallId = null
-        incomingCallId = null
-        muted = false
-        _activeCall.value = null
     }
 
     fun toggleMute() {
-        muted = !muted
-        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        try { am?.isMicrophoneMute = muted } catch (_: Throwable) {}
-        _activeCall.value = _activeCall.value?.copy(isMuted = muted)
+        val next = !muted
+        muted = next
+        _activeCall.update { it?.copy(isMuted = next) }
+        audioCtrlHandler.post {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            try { am?.isMicrophoneMute = next } catch (_: Throwable) {}
+        }
     }
 
     fun toggleSpeaker() {
         val next = !(_activeCall.value?.isSpeakerOn ?: false)
-        setSpeaker(next)
-        _activeCall.value = _activeCall.value?.copy(isSpeakerOn = next)
+        _activeCall.update { it?.copy(isSpeakerOn = next) }
+        audioCtrlHandler.post {
+            setSpeaker(next)
+        }
     }
 
     fun toggleHold() {
         val id = currentCallId ?: return
         val nextHold = !(_activeCall.value?.isOnHold ?: false)
+        _activeCall.update {
+            it?.copy(
+                isOnHold = nextHold,
+                statusNote = if (nextHold) "Call on hold" else "Brilliant Out • HD Audio"
+            )
+        }
         if (jniLoaded) {
             inviteHandler.post {
                 try {
@@ -787,10 +801,6 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                 } catch (_: Throwable) {}
             }
         }
-        _activeCall.value = _activeCall.value?.copy(
-            isOnHold = nextHold,
-            statusNote = if (nextHold) "Call on hold" else "Brilliant Out • HD Audio"
-        )
     }
 
     fun sendDtmf(digit: String) {
@@ -833,7 +843,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
     }
 
     private fun updateAudioDiag(diag: String) {
-        _activeCall.value = _activeCall.value?.copy(audioDiagnostic = diag)
+        _activeCall.update { it?.copy(audioDiagnostic = diag) }
     }
 
     @Suppress("DEPRECATION")
@@ -939,7 +949,8 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT
                 )
-                val bufSize = maxOf(min, frame * 8)
+                // Low-latency 40ms capture floor (2 frames) for faster TX delivery
+                val bufSize = maxOf(min, frame * 2)
                 val rec = AudioRecord(
                     MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                     rate,
@@ -967,13 +978,11 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                             txFramesCount++
                             if (txFramesCount == 1L) log("TX audio flowing (${n}B)")
                         }
+                    } else if (n < 0) {
+                        micReadStatus = "Read($n)"
+                        Thread.sleep(2)
                     } else {
-                        if (n < 0) {
-                            micReadStatus = "Read($n)"
-                            Thread.sleep(5)
-                        } else {
-                            Thread.sleep(2)
-                        }
+                        Thread.sleep(1)
                     }
                 }
             } catch (t: Throwable) {
@@ -997,15 +1006,38 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                     AudioFormat.CHANNEL_OUT_MONO,
                     AudioFormat.ENCODING_PCM_16BIT
                 )
-                val bufSize = maxOf(min, frame * 8)
-                val trk = AudioTrack(
-                    AudioManager.STREAM_VOICE_CALL,
-                    rate,
-                    AudioFormat.CHANNEL_OUT_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    bufSize,
-                    AudioTrack.MODE_STREAM
-                )
+                // Low-latency 40ms playback buffer (2 frames) to cut RX delay
+                val bufSize = maxOf(min, frame * 2)
+                val trk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    AudioTrack.Builder()
+                        .setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .setLegacyStreamType(AudioManager.STREAM_VOICE_CALL)
+                                .build()
+                        )
+                        .setAudioFormat(
+                            AudioFormat.Builder()
+                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                .setSampleRate(rate)
+                                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                .build()
+                        )
+                        .setTransferMode(AudioTrack.MODE_STREAM)
+                        .setBufferSizeInBytes(bufSize)
+                        .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                        .build()
+                } else {
+                    AudioTrack(
+                        AudioManager.STREAM_VOICE_CALL,
+                        rate,
+                        AudioFormat.CHANNEL_OUT_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        bufSize,
+                        AudioTrack.MODE_STREAM
+                    )
+                }
                 localTrk = trk
                 player = trk
                 if (trk.state != AudioTrack.STATE_INITIALIZED) {
@@ -1017,18 +1049,25 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                 log("Player started rate=$rate min=$min buf=$bufSize")
                 val buf = ByteArray(frame)
                 while (audioRunning) {
-                    val n = if (callConnected) ProjectWrapper.getAudio(buf, frame) else 0
-                    if (n > 0) {
-                        val written = trk.write(buf, 0, minOf(n, frame))
-                        if (written < 0) {
-                            log("AudioTrack write error=$written")
+                    var drainedAny = false
+                    while (audioRunning && callConnected) {
+                        val n = ProjectWrapper.getAudio(buf, frame)
+                        if (n > 0) {
+                            drainedAny = true
+                            val written = trk.write(buf, 0, minOf(n, frame))
+                            if (written < 0) {
+                                log("AudioTrack write error=$written")
+                            }
+                            rxFramesCount++
+                            if (rxFramesCount == 1L) {
+                                log("RX audio flowing (${n}B)")
+                            }
+                        } else {
+                            break
                         }
-                        rxFramesCount++
-                        if (rxFramesCount == 1L) {
-                            log("RX audio flowing (${n}B)")
-                        }
-                    } else {
-                        Thread.sleep(2)
+                    }
+                    if (!drainedAny) {
+                        Thread.sleep(1)
                     }
                     val now = System.currentTimeMillis()
                     if (callConnected && now - lastUiReportMs >= 1000L) {
@@ -1284,13 +1323,15 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
             SignalingEventType.call_event_type_connected -> {
                 sawCallProgress = true
                 callConnected = true
-                _activeCall.value = _activeCall.value?.copy(
-                    phase = VoipCallPhase.ACTIVE,
-                    connectedAtMs = _activeCall.value?.connectedAtMs ?: System.currentTimeMillis(),
-                    statusNote = "Brilliant Out • HD Audio"
-                )
+                _activeCall.update { cur ->
+                    cur?.copy(
+                        phase = VoipCallPhase.ACTIVE,
+                        connectedAtMs = cur.connectedAtMs ?: System.currentTimeMillis(),
+                        statusNote = "Brilliant Out • HD Audio"
+                    )
+                }
                 startForegroundService(inCall = true)
-                restartAudioIfNeeded()
+                audioCtrlHandler.post { restartAudioIfNeeded() }
             }
             SignalingEventType.status_event_audio,
             SignalingEventType.call_event_result_accept -> {

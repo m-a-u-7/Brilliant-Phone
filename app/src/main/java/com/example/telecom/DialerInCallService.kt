@@ -9,6 +9,7 @@ import com.example.MainActivity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 data class SystemCallUiModel(
     val number: String,
@@ -52,16 +53,16 @@ class DialerInCallService : InCallService() {
         fun toggleMute() {
             val svc = currentService ?: return
             val next = !(_systemCall.value?.isMuted ?: false)
+            _systemCall.update { it?.copy(isMuted = next) }
             svc.setMuted(next)
-            _systemCall.value = _systemCall.value?.copy(isMuted = next)
         }
 
         fun toggleSpeaker() {
             val svc = currentService ?: return
             val next = !(_systemCall.value?.isSpeakerOn ?: false)
+            _systemCall.update { it?.copy(isSpeakerOn = next) }
             val route = if (next) CallAudioState.ROUTE_SPEAKER else CallAudioState.ROUTE_EARPIECE
             svc.setAudioRoute(route)
-            _systemCall.value = _systemCall.value?.copy(isSpeakerOn = next)
         }
 
         fun toggleHold() {
@@ -107,11 +108,17 @@ class DialerInCallService : InCallService() {
             @Suppress("DEPRECATION") call.state
         }
         publish(call, st)
-        val intent = Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            putExtra("open_incall", true)
-        }
-        startActivity(intent)
+        try {
+            val intent = Intent(this, MainActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                )
+                putExtra("open_incall", true)
+            }
+            startActivity(intent)
+        } catch (_: Throwable) {}
     }
 
     override fun onCallRemoved(call: Call) {
@@ -131,20 +138,21 @@ class DialerInCallService : InCallService() {
         val number = call.details.handle?.schemeSpecificPart.orEmpty()
         val displayName = call.details.callerDisplayName?.takeIf { it.isNotBlank() }
             ?: call.details.contactDisplayName?.takeIf { it.isNotBlank() }
-        val existing = _systemCall.value
-        val connectedAt = when {
-            state == Call.STATE_ACTIVE -> existing?.connectedAtMs ?: System.currentTimeMillis()
-            else -> existing?.connectedAtMs
+        _systemCall.update { existing ->
+            val connectedAt = when {
+                state == Call.STATE_ACTIVE -> existing?.connectedAtMs ?: System.currentTimeMillis()
+                else -> existing?.connectedAtMs
+            }
+            SystemCallUiModel(
+                number = number,
+                displayName = displayName,
+                state = state,
+                isIncoming = state == Call.STATE_RINGING || (existing?.isIncoming == true),
+                connectedAtMs = connectedAt,
+                isMuted = existing?.isMuted ?: false,
+                isSpeakerOn = existing?.isSpeakerOn ?: false,
+                isOnHold = state == Call.STATE_HOLDING
+            )
         }
-        _systemCall.value = SystemCallUiModel(
-            number = number,
-            displayName = displayName,
-            state = state,
-            isIncoming = state == Call.STATE_RINGING || (existing?.isIncoming == true),
-            connectedAtMs = connectedAt,
-            isMuted = existing?.isMuted ?: false,
-            isSpeakerOn = existing?.isSpeakerOn ?: false,
-            isOnHold = state == Call.STATE_HOLDING
-        )
     }
 }
