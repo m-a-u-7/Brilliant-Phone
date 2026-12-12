@@ -88,14 +88,27 @@ class BrilliantService : Service() {
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.RECORD_AUDIO
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMic) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
+            }
             try {
-                startForeground(
-                    NOTIF_STATUS_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
-                )
+                startForeground(NOTIF_STATUS_ID, notification, fgsType)
             } catch (_: SecurityException) {
-                startForeground(NOTIF_STATUS_ID, notification)
+                try {
+                    startForeground(
+                        NOTIF_STATUS_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
+                    )
+                } catch (_: SecurityException) {
+                    startForeground(NOTIF_STATUS_ID, notification)
+                }
             }
         } else {
             startForeground(NOTIF_STATUS_ID, notification)

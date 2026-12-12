@@ -120,7 +120,7 @@ fun InCallScreen(
             VoipCallPhase.DIALING -> voipCall.statusNote.ifBlank { "Calling via Brilliant Out..." }
             VoipCallPhase.RINGING -> "Ringing..."
             VoipCallPhase.ACTIVE -> if (isOnHold) "On hold" else formatCallTimer(elapsedSec)
-            VoipCallPhase.ENDED -> "Call ended"
+            VoipCallPhase.ENDED -> voipCall.statusNote.ifBlank { "Call ended" }
         }
         systemCall != null -> when (systemCall.state) {
             Call.STATE_RINGING -> "Incoming mobile call"
@@ -236,6 +236,16 @@ fun InCallScreen(
                     text = "Rate: $rate",
                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
                     color = Color.White.copy(alpha = 0.65f)
+                )
+            }
+
+            voipCall?.audioDiagnostic?.takeIf { it.isNotBlank() }?.let { diag ->
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = diag,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                    color = Color.White.copy(alpha = 0.55f),
+                    textAlign = TextAlign.Center
                 )
             }
 

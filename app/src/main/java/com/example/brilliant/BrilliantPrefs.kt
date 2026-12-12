@@ -2,9 +2,11 @@ package com.example.brilliant
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Base64
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
 import java.util.UUID
 
 data class BrilliantAccountState(
@@ -129,5 +131,50 @@ class BrilliantPrefs private constructor(context: Context) {
             .putString("udid", udid)
             .apply()
         _state.value = readState()
+    }
+
+    fun exportSessionBackup(): String? {
+        val s = reload()
+        if (!s.isLoggedIn) return null
+        val udid = s.udid.ifBlank { getOrCreateUdid() }
+        val json = JSONObject().apply {
+            put("number", s.number)
+            put("token", s.token)
+            put("udid", udid)
+            put("prefix", s.prefix.ifBlank { "ba" })
+        }.toString()
+        val encoded = Base64.encodeToString(json.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        return "BP1:$encoded"
+    }
+
+    fun restoreSessionBackup(rawInput: String): Boolean {
+        val trimmed = rawInput.trim()
+        if (trimmed.isBlank()) return false
+        return try {
+            val jsonText = if (trimmed.startsWith("BP1:")) {
+                val decoded = Base64.decode(trimmed.removePrefix("BP1:").trim(), Base64.DEFAULT)
+                String(decoded, Charsets.UTF_8)
+            } else {
+                trimmed
+            }
+            val obj = JSONObject(jsonText)
+            val number = obj.optString("number", "").replace(Regex("[^0-9]"), "")
+            val token = obj.optString("token", "").trim()
+            val udid = obj.optString("udid", "").trim()
+            val prefix = obj.optString("prefix", "ba").trim().ifBlank { "ba" }
+            if (number.length < 10 || token.isBlank() || udid.isBlank()) {
+                return false
+            }
+            prefs.edit()
+                .putString("number", number)
+                .putString("token", token)
+                .putString("udid", udid)
+                .putString("prefix", prefix)
+                .apply()
+            _state.value = readState()
+            true
+        } catch (_: Throwable) {
+            false
+        }
     }
 }

@@ -62,6 +62,7 @@ data class BrilliantSheetUiState(
     val phoneInput: String = "",
     val otpInput: String = "",
     val rateQueryInput: String = "",
+    val backupInput: String = "",
     val isBusy: Boolean = false,
     val statusMessage: String = "",
     val isError: Boolean = false,
@@ -418,6 +419,61 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         _brilliantUi.value = _brilliantUi.value.copy(rateQueryInput = v)
     }
 
+    fun updateBackupInput(v: String) {
+        _brilliantUi.value = _brilliantUi.value.copy(backupInput = v)
+    }
+
+    fun getSessionBackupString(): String? = prefs.exportSessionBackup()
+
+    fun notifyBackupCopied() {
+        _brilliantUi.value = _brilliantUi.value.copy(
+            statusMessage = "Session backup copied! Save it in Notes to sign in later without OTP.",
+            isError = false
+        )
+    }
+
+    fun restoreSessionBackup() {
+        val raw = _brilliantUi.value.backupInput
+        viewModelScope.launch {
+            _brilliantUi.value = _brilliantUi.value.copy(
+                isBusy = true,
+                statusMessage = "Restoring session...",
+                isError = false
+            )
+            if (!prefs.restoreSessionBackup(raw)) {
+                _brilliantUi.value = _brilliantUi.value.copy(
+                    isBusy = false,
+                    statusMessage = "Invalid backup key. Paste the full BP1:... text.",
+                    isError = true
+                )
+                return@launch
+            }
+            val balRes = api.fetchBalance()
+            api.fetchProfile()
+            val acct = prefs.reload()
+            if (balRes is ApiResult.Success) {
+                BrilliantConnectionService.registerSelfManagedAccount(ctx, acct.number)
+                viewModelScope.launch(Dispatchers.IO) {
+                    engine.startEngine(forceRestart = true)
+                }
+                _brilliantUi.value = _brilliantUi.value.copy(
+                    isBusy = false,
+                    backupInput = "",
+                    phoneInput = acct.number,
+                    statusMessage = "Restored ${acct.formattedNumber} without OTP!",
+                    isError = false
+                )
+            } else if (balRes is ApiResult.Error) {
+                prefs.clearSession()
+                _brilliantUi.value = _brilliantUi.value.copy(
+                    isBusy = false,
+                    statusMessage = "Saved token expired or rejected (${balRes.message}). Sign in with OTP.",
+                    isError = true
+                )
+            }
+        }
+    }
+
     fun sendOtp(audio: Boolean) {
         val num = _brilliantUi.value.phoneInput
         viewModelScope.launch {
@@ -533,9 +589,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun reconnectEngine() {
-        viewModelScope.launch(Dispatchers.IO) {
-            engine.startEngine(forceRetryVariant = true)
-        }
+        engine.reconnectNow()
+    }
+
+    fun onAppForegroundChanged(inForeground: Boolean) {
+        engine.onAppForeground(inForeground)
     }
 
     fun logoutBrilliant() {

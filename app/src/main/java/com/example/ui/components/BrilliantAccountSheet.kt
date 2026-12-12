@@ -1,5 +1,9 @@
 package com.example.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,9 +25,11 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DialerSip
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.PhoneCallback
 import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.Refresh
@@ -47,9 +53,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -80,10 +91,16 @@ fun BrilliantConnectBottomSheet(
     onSyncHistory: () -> Unit,
     onRateQueryChange: (String) -> Unit,
     onCheckRate: () -> Unit,
+    onBackupInputChange: (String) -> Unit,
+    onGetBackupString: () -> String?,
+    onBackupCopied: () -> Unit,
+    onRestoreBackup: () -> Unit,
     onLogout: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val context = LocalContext.current
+    var showRestoreBox by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -237,6 +254,47 @@ fun BrilliantConnectBottomSheet(
                         .testTag("brilliant_login_button")
                 ) {
                     Text("Verify & Sign In")
+                }
+
+                HorizontalDivider()
+
+                TextButton(
+                    onClick = { showRestoreBox = !showRestoreBox },
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .testTag("toggle_restore_backup_button")
+                ) {
+                    Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        if (showRestoreBox) "Hide Backup Restore"
+                        else "Restore Saved Login (No OTP Needed)"
+                    )
+                }
+
+                AnimatedVisibility(visible = showRestoreBox) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = uiState.backupInput,
+                            onValueChange = onBackupInputChange,
+                            label = { Text("Paste Session Backup (BP1:...)") },
+                            placeholder = { Text("BP1:...") },
+                            minLines = 2,
+                            maxLines = 4,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("backup_restore_input")
+                        )
+                        OutlinedButton(
+                            onClick = onRestoreBackup,
+                            enabled = !uiState.isBusy && uiState.backupInput.isNotBlank(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("restore_backup_button")
+                        ) {
+                            Text("Restore Session Without OTP")
+                        }
+                    }
                 }
             } else {
                 // Logged-in Profile & Balance Card
@@ -424,20 +482,44 @@ fun BrilliantConnectBottomSheet(
                     )
                 }
 
-                TextButton(
-                    onClick = onLogout,
-                    colors = ButtonDefaults.textButtonColors(contentColor = CallRed),
-                    modifier = Modifier
-                        .align(Alignment.End)
-                        .testTag("brilliant_logout_button")
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Logout,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Sign out")
+                    OutlinedButton(
+                        onClick = {
+                            val backup = onGetBackupString()
+                            if (!backup.isNullOrBlank()) {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("Brilliant Session Backup", backup))
+                                onBackupCopied()
+                            }
+                        },
+                        modifier = Modifier.testTag("copy_session_backup_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Copy Login Backup")
+                    }
+
+                    TextButton(
+                        onClick = onLogout,
+                        colors = ButtonDefaults.textButtonColors(contentColor = CallRed),
+                        modifier = Modifier.testTag("brilliant_logout_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Logout,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Sign out")
+                    }
                 }
             }
         }

@@ -26,12 +26,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.DeviceTelephonyRepository
 import com.example.ui.DialerTab
@@ -135,8 +139,25 @@ fun BrilliantPhoneApp(viewModel: DialerViewModel) {
         permissionLauncher.launch(perms)
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.onAppForegroundChanged(true)
+                Lifecycle.Event.ON_STOP -> viewModel.onAppForegroundChanged(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(Unit) {
-        if (!viewModel.hasContactPermission() || !viewModel.hasCallLogPermission() || !viewModel.hasPhonePermissions()) {
+        if (!viewModel.hasContactPermission() ||
+            !viewModel.hasCallLogPermission() ||
+            !viewModel.hasPhonePermissions() ||
+            !viewModel.hasAudioPermission()
+        ) {
             requestAllCallingPermissions()
         }
     }
@@ -293,6 +314,10 @@ fun BrilliantPhoneApp(viewModel: DialerViewModel) {
             onSyncHistory = viewModel::syncServerCallHistory,
             onRateQueryChange = viewModel::updateRateQuery,
             onCheckRate = viewModel::checkBrilliantRate,
+            onBackupInputChange = viewModel::updateBackupInput,
+            onGetBackupString = viewModel::getSessionBackupString,
+            onBackupCopied = viewModel::notifyBackupCopied,
+            onRestoreBackup = viewModel::restoreSessionBackup,
             onLogout = viewModel::logoutBrilliant,
             onDismiss = viewModel::closeBrilliantSheet
         )

@@ -1,19 +1,28 @@
 package com.example.brilliant
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.PowerManager
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.WindowManager
+import androidx.core.content.ContextCompat
 import com.beint.project.core.MessageEvent
 import com.beint.project.core.RtmpEvent
 import com.beint.project.core.SignalingEventType
@@ -69,7 +78,8 @@ data class ActiveVoipCall(
     val isSpeakerOn: Boolean = false,
     val isOnHold: Boolean = false,
     val rateNote: String? = null,
-    val statusNote: String = ""
+    val statusNote: String = "",
+    val audioDiagnostic: String = ""
 )
 
 data class EngineUiState(
@@ -85,11 +95,11 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
     companion object {
         private const val TAG = "BrilliantEngine"
         private val HOSTS = arrayOf(
-            "nba.zangi.com", "nba.zangi.com", "nba.zangi.com",
-            "nba.zangi.com", "zvx2.zangi.com", "zvx2.zangi.com"
+            "nba.zangi.com", "nba.zangi.com", "zvx2.zangi.com",
+            "zvx2.zangi.com", "nba.zangi.com", "nba.zangi.com"
         )
-        private val PORTS = intArrayOf(5223, 443, 5223, 5223, 5223, 443)
-        private val UVAR = intArrayOf(0, 0, 1, 2, 0, 0)
+        private val PORTS = intArrayOf(5223, 443, 5223, 443, 5223, 5223)
+        private val UVAR = intArrayOf(0, 0, 0, 0, 1, 2)
         private const val AUDIO_CODECS = "opus8_16;opus8_8;gsm;gsm_2g;gsm_abc;speex"
         private const val VIDEO_CODECS = "vp8.4;vp8.1;vp8_conf"
 
@@ -126,7 +136,14 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
     private var incomingCallId: String? = null
     private var currentLogId: Long? = null
     private var attempt = 0
+    private var lastWorkingAttempt = 0
     private var contactResolver: ((String) -> String?)? = null
+
+    @Volatile private var sawCallProgress = false
+    @Volatile private var lastReconnectAttemptMs = 0L
+    @Volatile private var reconnecting = false
+    @Volatile private var networkCallbackRegistered = false
+    private var callWakeLock: PowerManager.WakeLock? = null
 
     @Volatile private var audioRunning = false
     @Volatile private var muted = false
@@ -134,6 +151,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
     private var playThread: Thread? = null
     private var recorder: AudioRecord? = null
     private var player: AudioTrack? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
     private var pingThreadStarted = false
 
     private val inviteHandler: Handler by lazy {
@@ -214,7 +232,10 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
     }
 
     @Synchronized
-    fun startEngine(forceRetryVariant: Boolean = false): Int {
+    fun startEngine(
+        forceRetryVariant: Boolean = false,
+        forceRestart: Boolean = false
+    ): Int {
         val account = prefs.reload()
         if (!account.isLoggedIn) {
             _engineState.value = _engineState.value.copy(
@@ -224,13 +245,25 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
             return -1
         }
         if (!loadJni()) return -100
-        if (!forceRetryVariant && started && isConnected() && registered) {
+        registerNetworkCallback()
+
+        if (!forceRetryVariant && !forceRestart && started && isConnected() && registered) {
             return 0
         }
+
         if (forceRetryVariant) {
             attempt = (attempt + 1) % HOSTS.size
+        } else if (forceRestart) {
+            attempt = lastWorkingAttempt
+        }
+
+        if (started) {
+            try { ProjectWrapper.unRegister(false) } catch (_: Throwable) {}
             try { ProjectWrapper.stop() } catch (_: Throwable) {}
             started = false
+            registered = false
+            try { Thread.sleep(250L) } catch (_: Throwable) {}
+        } else {
             registered = false
         }
 
@@ -303,6 +336,133 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         )
     }
 
+    fun reconnectNow() {
+        scope.launch {
+            if (!prefs.reload().isLoggedIn) return@launch
+            if (!loadJni()) return@launch
+            if (!started) {
+                startEngine(forceRestart = true)
+                return@launch
+            }
+            // Prefer clean restart on primary/last-working endpoint instead of shifting into wrong username variants
+            val cycle = !registered && !isConnected() && _engineState.value.registrationState == EngineRegistrationState.FAILED
+            startEngine(forceRetryVariant = cycle, forceRestart = true)
+        }
+    }
+
+    fun onAppForeground(inForeground: Boolean) {
+        if (!jniLoaded) return
+        try {
+            ProjectWrapper.setAppState(inForeground)
+        } catch (_: Throwable) {}
+        if (inForeground && prefs.reload().isLoggedIn) {
+            scope.launch {
+                ensureEngineConnected("app-resume")
+            }
+        }
+    }
+
+    private fun acquireCallWakeLock() {
+        try {
+            if (callWakeLock?.isHeld == true) return
+            val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            callWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BrilliantPhone:VoipCall").apply {
+                setReferenceCounted(false)
+                acquire(2 * 60 * 60 * 1000L)
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun releaseCallWakeLock() {
+        try {
+            if (callWakeLock?.isHeld == true) callWakeLock?.release()
+        } catch (_: Throwable) {}
+        callWakeLock = null
+    }
+
+    @Synchronized
+    private fun registerNetworkCallback() {
+        if (networkCallbackRegistered) return
+        try {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(req, object : ConnectivityManager.NetworkCallback() {
+                private var activeNet: Network? = null
+
+                override fun onAvailable(network: Network) {
+                    val changed = activeNet != null && activeNet != network
+                    activeNet = network
+                    if (!jniLoaded || !prefs.reload().isLoggedIn) return
+                    inviteHandler.post {
+                        try { ProjectWrapper.onNetChange(1) } catch (_: Throwable) {}
+                    }
+                    if (changed || !isConnected() || !registered) {
+                        log("Network available (changed=$changed) — checking engine")
+                        scheduleReconnect("network-available", forceRestart = changed || !isConnected())
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    if (activeNet == network) activeNet = null
+                    if (!jniLoaded || !prefs.reload().isLoggedIn) return
+                    if (!isConnected()) {
+                        registered = false
+                        _engineState.value = _engineState.value.copy(
+                            registrationState = EngineRegistrationState.CONNECTING,
+                            statusMessage = "Network lost — waiting to reconnect..."
+                        )
+                    }
+                }
+            })
+            networkCallbackRegistered = true
+        } catch (t: Throwable) {
+            log("NetworkCallback error: ${t.message}")
+        }
+    }
+
+    private fun scheduleReconnect(reason: String, forceRestart: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (reconnecting || now - lastReconnectAttemptMs < 4_000L) return
+        lastReconnectAttemptMs = now
+        scope.launch {
+            ensureEngineConnected(reason, forceRestart)
+        }
+    }
+
+    private fun ensureEngineConnected(reason: String, forceRestart: Boolean = false): Boolean {
+        if (!prefs.reload().isLoggedIn) return false
+        if (!loadJni()) return false
+        if (!forceRestart && started && isConnected() && registered) {
+            try { ProjectWrapper.sendPing() } catch (_: Throwable) {}
+            if (isConnected() && registered) return true
+        }
+        if (reconnecting) return registered && isConnected()
+        reconnecting = true
+        return try {
+            log("Reconnecting engine ($reason, connected=${isConnected()}, reg=$registered)")
+            if (!forceRestart && started && !isConnected()) {
+                try {
+                    val rc = ProjectWrapper.reconnect(0)
+                    log("ProjectWrapper.reconnect(0)=$rc")
+                    for (i in 0 until 8) {
+                        if (isConnected() && registered) return true
+                        Thread.sleep(300L)
+                    }
+                } catch (_: Throwable) {}
+            }
+            startEngine(forceRestart = true)
+            for (i in 0 until 20) {
+                if (isConnected() && registered) return true
+                Thread.sleep(250L)
+            }
+            isConnected() && registered
+        } finally {
+            reconnecting = false
+        }
+    }
+
     private fun startForegroundService() {
         try {
             val svc = Intent(ctx, BrilliantService::class.java).apply {
@@ -324,9 +484,19 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         Thread({
             while (true) {
                 try {
-                    Thread.sleep(30_000L)
-                    if (started && jniLoaded) {
-                        ProjectWrapper.sendPing()
+                    Thread.sleep(12_000L)
+                    if (!jniLoaded || !prefs.reload().isLoggedIn) continue
+                    val connected = isConnected()
+                    if (!started || !connected || !registered) {
+                        log("Keepalive detected disconnect (started=$started connected=$connected reg=$registered)")
+                        ensureEngineConnected("keepalive-disconnected", forceRestart = !connected)
+                    } else {
+                        try { ProjectWrapper.sendPing() } catch (_: Throwable) {}
+                        if (!isConnected() || !registered) {
+                            log("Keepalive detected drop after ping, reconnecting")
+                            registered = false
+                            ensureEngineConnected("keepalive-ping-drop", forceRestart = true)
+                        }
                     }
                 } catch (_: Throwable) {}
             }
@@ -382,8 +552,11 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
             return
         }
 
-        val callId = UUID.randomUUID().toString()
+        var callId = UUID.randomUUID().toString()
         currentCallId = callId
+        callConnected = false
+        sawCallProgress = false
+        acquireCallWakeLock()
         _activeCall.value = ActiveVoipCall(
             callId = callId,
             number = callee,
@@ -394,61 +567,104 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
             statusNote = if (registered && isConnected()) {
                 "Calling via Brilliant Out..."
             } else {
-                "Connecting to Brilliant signaling..."
+                "Reconnecting Brilliant signaling..."
             }
         )
         recordCallStart(callee, resolvedName, callType = 2, source = "BRILLIANT_OUT", rateNote = rateNote)
 
         scope.launch {
-            if (!registered || !isConnected()) {
-                startEngine()
-                // Wait up to 6 seconds for signaling registration to complete
-                for (i in 0 until 24) {
-                    if (registered && isConnected()) break
-                    if (_activeCall.value?.callId != callId) return@launch
-                    Thread.sleep(250L)
+            if (!ensureEngineConnected("outgoing-dial")) {
+                val cur = _activeCall.value
+                if (cur?.callId == callId) {
+                    _activeCall.value = cur.copy(
+                        statusNote = "Signaling not connected yet. Check internet or tap Reconnect."
+                    )
                 }
+                return@launch
             }
 
             if (_activeCall.value?.callId != callId) return@launch
 
-            val latch = CountDownLatch(1)
-            var res = -100
-            inviteHandler.post {
-                try {
-                    if (!isConnected()) {
-                        res = -101
-                    } else {
-                        val prep = ProjectWrapper.prepareCall(callId, callee)
-                        log("prepareCall($callee)=$prep")
-                        if (prep >= 0) {
-                            try {
-                                val tr = ProjectWrapper.trying(callId, AUDIO_CODECS, VIDEO_CODECS, localIp(), 2)
-                                log("trying=$tr")
-                            } catch (e: Throwable) {
-                                log("trying error: ${e.message}")
-                            }
-                            res = ProjectWrapper.callVoip(callee, "audio", AUDIO_CODECS, 2, callId, localIp(), 0)
-                            log("callVoip=$res")
+            suspend fun sendInviteOnce(cid: String): Int {
+                val latch = CountDownLatch(1)
+                var res = -100
+                inviteHandler.post {
+                    try {
+                        if (!isConnected()) {
+                            res = -101
                         } else {
-                            res = prep
+                            val prep = ProjectWrapper.prepareCall(cid, callee)
+                            log("prepareCall($callee)=$prep")
+                            if (prep >= 0) {
+                                try {
+                                    val tr = ProjectWrapper.trying(cid, AUDIO_CODECS, VIDEO_CODECS, localIp(), 2)
+                                    log("trying=$tr")
+                                } catch (e: Throwable) {
+                                    log("trying error: ${e.message}")
+                                }
+                                res = ProjectWrapper.callVoip(callee, "audio", AUDIO_CODECS, 2, cid, localIp(), 0)
+                                log("callVoip=$res")
+                            } else {
+                                res = prep
+                            }
                         }
+                    } catch (t: Throwable) {
+                        log("callOut error: ${t.message}")
+                    } finally {
+                        latch.countDown()
                     }
-                } catch (t: Throwable) {
-                    log("callOut error: ${t.message}")
-                } finally {
-                    latch.countDown()
+                }
+                try { latch.await(10, TimeUnit.SECONDS) } catch (_: Exception) {}
+                return res
+            }
+
+            var res = sendInviteOnce(callId)
+            val curAfterFirst = _activeCall.value
+            if (curAfterFirst?.callId == callId && res == -101) {
+                // Socket dropped right before invite; force clean restart and retry once
+                _activeCall.value = curAfterFirst.copy(statusNote = "Reconnecting signaling...")
+                if (ensureEngineConnected("dial-retry-not-connected", forceRestart = true) &&
+                    _activeCall.value?.callId == callId
+                ) {
+                    res = sendInviteOnce(callId)
                 }
             }
-            try { latch.await(10, TimeUnit.SECONDS) } catch (_: Exception) {}
-            if (res == -101 && _activeCall.value?.callId == callId) {
-                _activeCall.value = _activeCall.value?.copy(
-                    statusNote = "Signaling not connected yet. Try Engine Reconnect."
-                )
-            } else if (_activeCall.value?.callId == callId) {
-                _activeCall.value = _activeCall.value?.copy(
-                    statusNote = "Calling via Brilliant Out..."
-                )
+
+            // Watchdog: if still DIALING with zero progress after a few seconds and socket died, auto-recover once
+            var retriedAfterDrop = false
+            for (step in 0 until 16) {
+                Thread.sleep(500L)
+                val cur = _activeCall.value ?: return@launch
+                if (cur.callId != callId) return@launch
+                if (sawCallProgress || callConnected || cur.phase != VoipCallPhase.DIALING) {
+                    return@launch
+                }
+                if (!retriedAfterDrop && (!isConnected() || !registered)) {
+                    retriedAfterDrop = true
+                    log("Dial watchdog: socket disconnected during dialing, recovering...")
+                    _activeCall.value = cur.copy(statusNote = "Connection dropped — reconnecting...")
+                    if (ensureEngineConnected("dial-watchdog", forceRestart = true)) {
+                        val activeNow = _activeCall.value ?: return@launch
+                        if (activeNow.callId != callId) return@launch
+                        val retryId = UUID.randomUUID().toString()
+                        callId = retryId
+                        currentCallId = retryId
+                        _activeCall.value = activeNow.copy(
+                            callId = retryId,
+                            statusNote = "Retrying Brilliant Out call..."
+                        )
+                        sendInviteOnce(retryId)
+                    }
+                }
+            }
+
+            val finalCur = _activeCall.value
+            if (finalCur?.callId == callId && finalCur.phase == VoipCallPhase.DIALING && !sawCallProgress) {
+                if (!isConnected()) {
+                    _activeCall.value = finalCur.copy(
+                        statusNote = "Signaling disconnected. Tap Hangup and Reconnect."
+                    )
+                }
             }
         }
     }
@@ -473,7 +689,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         callConnected = true
         _activeCall.value = _activeCall.value?.copy(
             phase = VoipCallPhase.ACTIVE,
-            connectedAtMs = System.currentTimeMillis(),
+            connectedAtMs = _activeCall.value?.connectedAtMs ?: System.currentTimeMillis(),
             statusNote = "Brilliant Out • HD Audio"
         )
         dismissIncomingNotification()
@@ -495,6 +711,8 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         incomingCallId = null
         currentCallId = null
         callConnected = false
+        sawCallProgress = false
+        releaseCallWakeLock()
         stopAudio()
         _activeCall.value = null
     }
@@ -504,6 +722,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         val id = currentCallId ?: incomingCallId
         dismissIncomingNotification()
         stopAudio()
+        releaseCallWakeLock()
         if (id != null && jniLoaded) {
             inviteHandler.post {
                 try {
@@ -525,6 +744,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         }
         finalizeCallRecord(callType = finalType, durationSec = durationSec)
         callConnected = false
+        sawCallProgress = false
         currentCallId = null
         incomingCallId = null
         muted = false
@@ -533,6 +753,8 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
 
     fun toggleMute() {
         muted = !muted
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        try { am?.isMicrophoneMute = muted } catch (_: Throwable) {}
         _activeCall.value = _activeCall.value?.copy(isMuted = muted)
     }
 
@@ -583,48 +805,112 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         }
     }
 
+    private fun updateAudioDiag(diag: String) {
+        _activeCall.value = _activeCall.value?.copy(audioDiagnostic = diag)
+    }
+
+    @Suppress("DEPRECATION")
     @Synchronized
     private fun startAudio() {
         if (audioRunning || !jniLoaded) return
+
+        // Refresh foreground service with microphone type if permitted
+        startForegroundService()
+
+        val hasMic = ContextCompat.checkSelfPermission(
+            ctx, Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            log("Audio error: RECORD_AUDIO permission missing")
+            updateAudioDiag("Microphone permission missing!")
+        }
+
         val rate = try {
-            ProjectWrapper.getAudioRate().takeIf { it > 0 } ?: 16000
+            ProjectWrapper.getAudioRate().takeIf { it > 0 } ?: 8000
         } catch (_: Throwable) {
-            16000
+            8000
         }
         val frame = (rate * 20 / 1000) * 2
-        log("Audio init rate=$rate frame=$frame")
-        try { ProjectWrapper.initAudioProcess(frame, 0) } catch (_: Throwable) {}
+        log("Audio init rate=$rate frame=$frame micPerm=$hasMic")
+        updateAudioDiag("Audio ${rate}Hz (frame=$frame)")
+
+        try {
+            ProjectWrapper.initAudioProcess(frame, 0)
+            log("initAudioProcess ok")
+        } catch (e: Throwable) {
+            log("initAudioProcess error: ${e.message}")
+        }
+
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        if (am != null) am.mode = AudioManager.MODE_IN_COMMUNICATION
+        if (am != null) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                        .setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build()
+                        )
+                        .build()
+                    audioFocusRequest = req
+                    am.requestAudioFocus(req)
+                } else {
+                    am.requestAudioFocus(null, AudioManager.STREAM_VOICE_CALL, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                }
+                am.mode = AudioManager.MODE_IN_COMMUNICATION
+                am.isMicrophoneMute = muted
+                val speakerOn = _activeCall.value?.isSpeakerOn ?: false
+                am.isSpeakerphoneOn = speakerOn
+                ProjectWrapper.setSpeakerphoneOn(speakerOn)
+            } catch (t: Throwable) {
+                log("AudioManager setup warning: ${t.message}")
+            }
+        }
+
         audioRunning = true
 
         recThread = Thread({
+            var txFrames = 0L
             try {
                 val min = AudioRecord.getMinBufferSize(
                     rate,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT
                 )
-                recorder = AudioRecord(
+                val bufSize = maxOf(min, frame * 4)
+                val rec = AudioRecord(
                     MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                     rate,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
-                    maxOf(min, frame * 4)
+                    bufSize
                 )
-                recorder?.startRecording()
+                recorder = rec
+                if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                    log("AudioRecord init failed state=${rec.state}")
+                    updateAudioDiag("Mic init failed (${rec.state})")
+                    return@Thread
+                }
+                rec.startRecording()
+                log("Recorder started rate=$rate min=$min")
                 val buf = ByteArray(frame)
                 val silent = ByteArray(frame)
                 while (audioRunning) {
-                    val n = recorder?.read(buf, 0, frame) ?: -1
-                    if (n > 0 && callConnected) {
-                        ProjectWrapper.sendAudio(if (muted) silent else buf, n)
+                    val n = rec.read(buf, 0, frame)
+                    if (n > 0) {
+                        if (callConnected) {
+                            ProjectWrapper.sendAudio(if (muted) silent else buf, n)
+                            txFrames++
+                            if (txFrames == 1L) log("TX audio flowing (${n}B)")
+                        }
                     } else {
                         Thread.sleep(5)
                     }
                 }
             } catch (t: Throwable) {
                 log("Recorder stopped: ${t.message}")
+                updateAudioDiag("Mic error: ${t.message}")
             } finally {
                 try { recorder?.stop(); recorder?.release() } catch (_: Throwable) {}
                 recorder = null
@@ -632,41 +918,47 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         }, "BrilliantRecorder").apply { start() }
 
         playThread = Thread({
+            var rxFrames = 0L
             try {
                 val min = AudioTrack.getMinBufferSize(
                     rate,
                     AudioFormat.CHANNEL_OUT_MONO,
                     AudioFormat.ENCODING_PCM_16BIT
                 )
-                player = AudioTrack.Builder()
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build()
-                    )
-                    .setAudioFormat(
-                        AudioFormat.Builder()
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .setSampleRate(rate)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                            .build()
-                    )
-                    .setBufferSizeInBytes(maxOf(min, frame * 4))
-                    .setTransferMode(AudioTrack.MODE_STREAM)
-                    .build()
-                player?.play()
+                val bufSize = maxOf(min, frame * 4)
+                val trk = AudioTrack(
+                    AudioManager.STREAM_VOICE_CALL,
+                    rate,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufSize,
+                    AudioTrack.MODE_STREAM
+                )
+                player = trk
+                if (trk.state != AudioTrack.STATE_INITIALIZED) {
+                    log("AudioTrack init failed state=${trk.state}")
+                    updateAudioDiag("Speaker init failed (${trk.state})")
+                    return@Thread
+                }
+                trk.play()
+                log("Player started rate=$rate min=$min")
                 val buf = ByteArray(frame)
                 while (audioRunning) {
                     val n = if (callConnected) ProjectWrapper.getAudio(buf, frame) else 0
                     if (n > 0) {
-                        player?.write(buf, 0, minOf(n, frame))
+                        trk.write(buf, 0, minOf(n, frame))
+                        rxFrames++
+                        if (rxFrames == 1L) {
+                            log("RX audio flowing (${n}B)")
+                            updateAudioDiag("Audio ${rate}Hz • Connected")
+                        }
                     } else {
                         Thread.sleep(5)
                     }
                 }
             } catch (t: Throwable) {
                 log("Player stopped: ${t.message}")
+                updateAudioDiag("Speaker error: ${t.message}")
             } finally {
                 try { player?.stop(); player?.release() } catch (_: Throwable) {}
                 player = null
@@ -674,6 +966,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         }, "BrilliantPlayer").apply { start() }
     }
 
+    @Suppress("DEPRECATION")
     @Synchronized
     private fun stopAudio() {
         if (!audioRunning) return
@@ -681,10 +974,18 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         try { if (jniLoaded) ProjectWrapper.destroyAudioProcess() } catch (_: Throwable) {}
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         if (am != null) {
-            @Suppress("DEPRECATION")
-            am.isSpeakerphoneOn = false
-            am.mode = AudioManager.MODE_NORMAL
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+                } else {
+                    am.abandonAudioFocus(null)
+                }
+                am.isMicrophoneMute = false
+                am.isSpeakerphoneOn = false
+                am.mode = AudioManager.MODE_NORMAL
+            } catch (_: Throwable) {}
         }
+        audioFocusRequest = null
     }
 
     private fun dismissIncomingNotification() {
@@ -727,14 +1028,70 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
         }
     }
 
+    private fun endCallWithOptionalBanner(
+        finalType: Int,
+        durationSec: Long,
+        failureBanner: String? = null
+    ) {
+        finalizeCallRecord(finalType, durationSec)
+        callConnected = false
+        sawCallProgress = false
+        stopAudio()
+        releaseCallWakeLock()
+        dismissIncomingNotification()
+        currentCallId = null
+        incomingCallId = null
+        muted = false
+        val current = _activeCall.value
+        if (failureBanner != null && current != null) {
+            val endedCall = current.copy(
+                phase = VoipCallPhase.ENDED,
+                statusNote = failureBanner
+            )
+            _activeCall.value = endedCall
+            val endedId = endedCall.callId
+            scope.launch {
+                Thread.sleep(2400L)
+                if (_activeCall.value?.callId == endedId && _activeCall.value?.phase == VoipCallPhase.ENDED) {
+                    _activeCall.value = null
+                }
+            }
+        } else {
+            _activeCall.value = null
+        }
+    }
+
     override fun onEvent(e: RtmpEvent?) {
         if (e == null) return
         val t = e.eventType
-        log("Event: $t number=${e.callNumber} reason=${e.reason}")
+        if (t != SignalingEventType.event_pong && t != SignalingEventType.event_ping) {
+            log("Event: $t num=${e.callNumber} reason=${e.reason}")
+        }
 
         when (t) {
+            SignalingEventType.event_connected,
+            SignalingEventType.status_event_tcpconnected -> {
+                if (!registered && started) {
+                    _engineState.value = _engineState.value.copy(
+                        registrationState = EngineRegistrationState.CONNECTING,
+                        statusMessage = "Connected — registering..."
+                    )
+                }
+            }
+            SignalingEventType.event_disconnected,
+            SignalingEventType.status_event_tcpdisconnected,
+            SignalingEventType.reg_event_type_unregistration_success -> {
+                registered = false
+                _engineState.value = _engineState.value.copy(
+                    registrationState = EngineRegistrationState.CONNECTING,
+                    statusMessage = "Connection dropped — reconnecting..."
+                )
+                if (_activeCall.value == null && prefs.reload().isLoggedIn) {
+                    scheduleReconnect("event-$t", forceRestart = t == SignalingEventType.status_event_tcpdisconnected)
+                }
+            }
             SignalingEventType.reg_event_type_registration_success -> {
-                attempt = 0
+                lastWorkingAttempt = attempt
                 registered = true
                 _engineState.value = _engineState.value.copy(
                     registrationState = EngineRegistrationState.REGISTERED,
@@ -745,19 +1102,24 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                 registered = false
                 _engineState.value = _engineState.value.copy(
                     registrationState = EngineRegistrationState.FAILED,
-                    statusMessage = "Registration failed (reason=${e.reason}) — tap Reconnect"
+                    statusMessage = "Registration failed (reason=${e.reason}) — retrying..."
                 )
-                if (attempt == 0) {
+                if (attempt < 3) {
                     scope.launch { startEngine(forceRetryVariant = true) }
                 }
             }
             SignalingEventType.call_event_type_incoming,
             SignalingEventType.call_event_type_incoming_second -> {
-                val iid = e.incomingCallId ?: e.callId ?: UUID.randomUUID().toString()
+                val iid = e.incomingCallId?.takeIf { it.isNotBlank() }
+                    ?: e.callId?.takeIf { it.isNotBlank() }
+                    ?: UUID.randomUUID().toString()
                 val num = BrilliantApiClient.normalizeBdNumber(e.callNumber)
                 val resolvedName = contactResolver?.invoke(num) ?: e.displayName?.takeIf { it.isNotBlank() }
                 incomingCallId = iid
                 currentCallId = iid
+                callConnected = false
+                sawCallProgress = true
+                acquireCallWakeLock()
                 _activeCall.value = ActiveVoipCall(
                     callId = iid,
                     number = num,
@@ -785,8 +1147,18 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                     }
                 } catch (_: Throwable) {}
             }
+            SignalingEventType.status_event_call_prepared,
+            SignalingEventType.call_event_type_inprogress -> {
+                sawCallProgress = true
+                val cur = _activeCall.value
+                if (cur != null && cur.phase == VoipCallPhase.DIALING) {
+                    _activeCall.value = cur.copy(statusNote = "Connecting call...")
+                }
+            }
             SignalingEventType.call_event_type_ringing,
-            SignalingEventType.call_event_type_ringing_wm -> {
+            SignalingEventType.call_event_type_ringing_wm,
+            SignalingEventType.call_event_result_ringing -> {
+                sawCallProgress = true
                 _activeCall.value = _activeCall.value?.copy(
                     phase = VoipCallPhase.RINGING,
                     statusNote = "Ringing..."
@@ -794,6 +1166,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
             }
             SignalingEventType.call_event_type_accepted,
             SignalingEventType.call_event_type_connected -> {
+                sawCallProgress = true
                 callConnected = true
                 _activeCall.value = _activeCall.value?.copy(
                     phase = VoipCallPhase.ACTIVE,
@@ -803,16 +1176,60 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                 startAudio()
             }
             SignalingEventType.status_event_audio,
-            SignalingEventType.call_event_result_accept -> {
+            SignalingEventType.call_event_result_accept,
+            SignalingEventType.call_event_type_media -> {
+                sawCallProgress = true
+                callConnected = true
+                if (_activeCall.value?.phase != VoipCallPhase.INCOMING) {
+                    _activeCall.value = _activeCall.value?.copy(
+                        phase = VoipCallPhase.ACTIVE,
+                        connectedAtMs = _activeCall.value?.connectedAtMs ?: System.currentTimeMillis(),
+                        statusNote = "Brilliant Out • HD Audio"
+                    )
+                }
                 startAudio()
+            }
+            SignalingEventType.call_event_type_notenoughcredit,
+            SignalingEventType.call_event_type_busy_here,
+            SignalingEventType.call_event_type_busy_here_2,
+            SignalingEventType.call_event_type_requesttimeout,
+            SignalingEventType.call_event_type_temporarily_unavailable,
+            SignalingEventType.call_event_type_not_found,
+            SignalingEventType.call_event_type_service_unavailable,
+            SignalingEventType.call_event_type_forbidden,
+            SignalingEventType.call_event_type_incompleteaddress,
+            SignalingEventType.call_event_type_nosuchcall,
+            SignalingEventType.call_event_type_not_acceptable_here,
+            SignalingEventType.call_event_type_request_terminated,
+            SignalingEventType.call_event_type_calllimitreached,
+            SignalingEventType.call_event_type_faild,
+            SignalingEventType.status_event_type_callfailed,
+            SignalingEventType.status_event_type_acceptfailed,
+            SignalingEventType.rtmp_call_event_type_request_terminated,
+            SignalingEventType.rtmp_call_event_type_internal_server_error -> {
+                val prev = _activeCall.value
+                val wasConnected = prev?.connectedAtMs != null
+                val duration = if (wasConnected && prev?.connectedAtMs != null) {
+                    ((System.currentTimeMillis() - prev.connectedAtMs) / 1000L).coerceAtLeast(1L)
+                } else 0L
+                val finalType = if (prev?.isIncoming == true) (if (wasConnected) 1 else 3) else 2
+                val banner = when (t) {
+                    SignalingEventType.call_event_type_notenoughcredit -> "Insufficient Brilliant balance"
+                    SignalingEventType.call_event_type_busy_here,
+                    SignalingEventType.call_event_type_busy_here_2 -> "User busy"
+                    SignalingEventType.call_event_type_requesttimeout -> "No answer / timeout"
+                    SignalingEventType.call_event_type_temporarily_unavailable,
+                    SignalingEventType.call_event_type_not_found -> "Number unreachable"
+                    SignalingEventType.call_event_type_service_unavailable -> "Service unavailable"
+                    SignalingEventType.call_event_type_forbidden -> "Call forbidden"
+                    else -> "Call failed (${e.reason})"
+                }
+                endCallWithOptionalBanner(finalType, duration, banner)
             }
             SignalingEventType.call_event_type_closed,
             SignalingEventType.call_event_type_decline,
             SignalingEventType.call_event_type_canceled,
             SignalingEventType.call_event_end,
-            SignalingEventType.call_event_type_faild,
-            SignalingEventType.call_event_type_notenoughcredit,
-            SignalingEventType.call_event_type_busy_here,
             SignalingEventType.call_event_type_missedcall -> {
                 val prev = _activeCall.value
                 val wasConnected = prev?.connectedAtMs != null
@@ -825,13 +1242,7 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
                     prev?.isIncoming == true -> 1
                     else -> 2
                 }
-                finalizeCallRecord(finalType, duration)
-                callConnected = false
-                stopAudio()
-                dismissIncomingNotification()
-                currentCallId = null
-                incomingCallId = null
-                _activeCall.value = null
+                endCallWithOptionalBanner(finalType, duration, null)
             }
             else -> Unit
         }
@@ -842,6 +1253,20 @@ class BrilliantEngineManager private constructor(context: Context) : ProjectWrap
     }
 
     override fun onService(a: String?, b: String?) {
-        if (!a.isNullOrBlank()) log("Service: $a")
+        if (a.isNullOrBlank()) return
+        val detail = if (b.isNullOrBlank()) a else "$a ($b)"
+        if (!a.startsWith("statistics")) {
+            log("Service: $detail")
+        }
+        if (a == "socketEventHandler" && !isConnected() && prefs.reload().isLoggedIn) {
+            registered = false
+            _engineState.value = _engineState.value.copy(
+                registrationState = EngineRegistrationState.CONNECTING,
+                statusMessage = "Socket reset — reconnecting..."
+            )
+            if (_activeCall.value == null) {
+                scheduleReconnect("socketEvent=$b", forceRestart = true)
+            }
+        }
     }
 }

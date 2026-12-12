@@ -29,12 +29,19 @@ jobs:
           fi
 
       - name: Prepare debug keystore
+        env:
+          SECRET_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore || rm -f debug.keystore
+            if [ -n "$SECRET_KEYSTORE_B64" ]; then
+              echo "$SECRET_KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > debug.keystore || rm -f debug.keystore
+              echo "Using keystore from DEBUG_KEYSTORE_BASE64 secret"
+            elif [ -f debug.keystore.base64 ]; then
+              tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
+              echo "Using keystore from debug.keystore.base64"
             fi
             if [ ! -s debug.keystore ]; then
+              echo "::warning::debug.keystore.base64 not found; generating a temporary keystore (updates will require uninstall)"
               keytool -genkeypair -v -keystore debug.keystore -storepass android \
                 -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
                 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
